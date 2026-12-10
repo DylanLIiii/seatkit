@@ -221,16 +221,24 @@ again on the next append, producing one tiny archive file per entry.
 ### What the importer was tried on
 
 Synthetic fixtures cover the shapes; the numbers that mattered came from a
-real one — a 3.3 MB hand-kept ledger, 7,515 content lines across seven files,
-two years of a project that never had a tool. It produced 4,613 entries with
-2,902 lines attached to the entry above them, every line accounted for in
-every file, and after `seatkit archive` the live files were 657 KB of a 1 MB
-budget with nothing lost (archived + live = imported + index entries).
+real one — about 3 MB of hand-kept Markdown, 7,515 content lines across seven
+seat and global ledgers. It produced 4,613 entries with 2,902 lines attached
+to the entry above them, every line accounted for in every file, and after
+`seatkit archive` the live files were 657 KB of a 1 MB budget with nothing
+lost (archived + live = imported + index entries).
 
-Two faults only that run could have found, both now fixed and tested: a
+What that trial did **not** cover: decision records and decision queues, which
+in that project are separate Markdown files. `migrate` has no path into the
+decision store, so adopting seatkit on a project with decision history means
+re-recording it by hand or leaving it where it is. Worth knowing before
+planning a cutover.
+
+Three faults only that run could have found, all now fixed and tested: a
 heading that merely *mentioned* another seat's name moved every entry after it
-into that seat's ledger, and a numbered sub-list under a bullet became
-thousands of separate entries instead of detail of the one above.
+into that seat's ledger; a numbered sub-list under a bullet became thousands
+of separate entries instead of detail of the one above; and entry ids came
+from Python's per-process-salted `hash()`, so re-running an import duplicated
+everything instead of recognising what was already there.
 
 ## Testing
 

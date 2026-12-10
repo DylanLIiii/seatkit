@@ -14,7 +14,7 @@ and makes them the only way to write.
 > **Status: alpha (milestone 3).** All fifteen commands are implemented and
 > tested: config, ledger, registry, decision queue, host adapters, presets,
 > `doctor`, the assignment loop (`brief` → `report` → `accept`), `msg` and
-> `migrate`. 102 tests cover them. Alpha still means the config schema may
+> `migrate`. 108 tests cover them. Alpha still means the config schema may
 > change before 1.0.
 
 ## Install
@@ -65,6 +65,7 @@ seatkit msg log --seat train       # everything this seat sent and received
 seatkit migrate --markdown ledger.md --registry registry.json --seat train
 #   dry run: counts lines, shows entries, prints [seats.*] blocks to paste
 seatkit migrate --markdown ledger.md --seat train --write
+#   re-runnable: entries already imported from the same source are left alone
 ```
 
 ## The eight ideas

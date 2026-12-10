@@ -232,3 +232,39 @@ def test_the_ledger_entry_is_a_pointer_not_the_whole_brief(project):
     ).entry
     assert body not in json.dumps(entry)
     assert brief["id"] in entry["text"]
+
+
+def test_two_briefs_with_one_title_do_not_share_a_report_path(project):
+    """The default template is date + slug: the second must not rotate the first."""
+    first = _brief(project)
+    second = _brief(project)
+    assert first["report_path"] != second["report_path"]
+    assert second["id"] in second["report_path"]
+
+    assignments.deliver(project, first["id"], _full_report(first))
+    kept = Path(first["report_path"]).read_text(encoding="utf-8")
+    delivery = assignments.deliver(project, second["id"], _full_report(second) + "\nsecond\n")
+    assert delivery.rotated_to is None
+    assert Path(first["report_path"]).read_text(encoding="utf-8") == kept
+
+
+def test_reporting_against_an_accepted_brief_leaves_the_evidence_alone(project):
+    brief = _brief(project)
+    assignments.deliver(project, brief["id"], _full_report(brief))
+    assignments.accept(project, brief["id"])
+    accepted = Path(brief["report_path"]).read_text(encoding="utf-8")
+
+    with pytest.raises(AssignmentError) as exc:
+        assignments.deliver(project, brief["id"], _full_report(brief) + "\nsneaked in\n")
+    assert "accepted" in str(exc.value)
+    # Refused before anything was written: no displaced file, no rotation.
+    assert Path(brief["report_path"]).read_text(encoding="utf-8") == accepted
+    assert list(Path(brief["report_path"]).parent.glob("*.v1.md")) == []
+
+
+def test_reporting_against_a_cancelled_brief_writes_nothing(project):
+    brief = _brief(project)
+    assignments.cancel(project, brief["id"], "superseded")
+    with pytest.raises(AssignmentError):
+        assignments.deliver(project, brief["id"], _full_report(brief))
+    assert not Path(brief["report_path"]).exists()

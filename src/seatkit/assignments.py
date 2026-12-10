@@ -270,6 +270,14 @@ def create(
         raise AssignmentError("a brief needs a title")
     brief_id = uuid.uuid4().hex[:6]
     resolved_slug = slugify(slug or title)
+    path = report_path(config, seat=seat, slug=resolved_slug, brief_id=brief_id)
+    # The default template is date + slug, so two briefs to one seat with the
+    # same title on the same day would share a path — and the second delivery
+    # would rotate the first brief's report aside as if it were an earlier
+    # attempt at the same work. Make the path unique when it is already taken.
+    taken = {row.get("report_path") for row in jsonl.read(assignments_path(config))}
+    if str(path) in taken:
+        path = path.with_name(f"{path.stem}-{brief_id}{path.suffix}")
     record = {
         "id": brief_id,
         "ts": _now(),
@@ -282,9 +290,7 @@ def create(
         "required": list(required if required is not None else config.report.required),
         "checks": [dict(check) for check in checks],
         "check_timeout": int(check_timeout),
-        "report_path": str(
-            report_path(config, seat=seat, slug=resolved_slug, brief_id=brief_id)
-        ),
+        "report_path": str(path),
         "due": due,
         "status": OPEN,
         "created_by": created_by,
@@ -346,6 +352,14 @@ def deliver(config: Config, brief_id: str, text: str, *, seat: str | None = None
     if seat is not None and seat != brief.get("seat"):
         raise AssignmentError(
             f"brief {brief_id} belongs to seat {brief.get('seat')!r}, not {seat!r}"
+        )
+    status = brief.get("status", OPEN)
+    if status not in (OPEN, REPORTED, REJECTED):
+        # Check before writing: rotating and writing first would displace the
+        # accepted report and only then raise.
+        raise AssignmentError(
+            f"brief {brief_id} is {status}; this needs it to be "
+            f"{OPEN}, {REPORTED} or {REJECTED}"
         )
     missing = missing_fields(text, brief.get("required", ()))
     if missing:

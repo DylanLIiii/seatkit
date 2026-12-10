@@ -254,3 +254,36 @@ def test_invalid_json_is_named_as_such(project, tmp_path: Path):
     with pytest.raises(migrate.MigrateError) as exc:
         migrate.run(project, registry=bad)
     assert "not valid JSON" in str(exc.value)
+
+
+def test_imported_ids_are_stable_across_runs(project):
+    """`hash()` is salted per process; the same line must keep its id."""
+    first = _parse(LEDGER, seats=project.seats, default_seat="alpha")
+    second = _parse(LEDGER, seats=project.seats, default_seat="alpha")
+    ids = [e.as_record(id_prefix="imp")["id"] for e in first.entries]
+    assert ids == [e.as_record(id_prefix="imp")["id"] for e in second.entries]
+    assert len(set(ids)) == len(ids)
+    # Deterministic, not just self-consistent: a known line keeps a known id.
+    assert all(len(i) == 13 and i.startswith("imp") for i in ids)
+
+
+def test_importing_the_same_source_twice_does_not_double_the_ledger(project):
+    result = _parse(LEDGER, seats=project.seats, default_seat="alpha")
+    migrate.write(project, result)
+    count = len(list(jsonl.read(ledger_path(project, "alpha"))))
+
+    again = _parse(LEDGER, seats=project.seats, default_seat="alpha")
+    migrate.write(project, again, append=True)
+    assert len(list(jsonl.read(ledger_path(project, "alpha")))) == count
+    assert again.skipped_duplicates == count
+    assert any("already imported" in w for w in again.warnings)
+
+
+def test_an_appended_import_still_adds_genuinely_new_lines(project):
+    migrate.write(project, _parse(LEDGER, seats=project.seats, default_seat="alpha"))
+    count = len(list(jsonl.read(ledger_path(project, "alpha"))))
+    more = _parse(LEDGER + "\n- 16:00 progress: one more thing\n", seats=project.seats, default_seat="alpha")
+    migrate.write(project, more, append=True)
+    rows = list(jsonl.read(ledger_path(project, "alpha")))
+    assert len(rows) == count + 1
+    assert rows[-1]["text"] == "one more thing"

@@ -20,6 +20,7 @@ that rewrites it turns a review into a surprise.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -69,8 +70,12 @@ class Entry:
     ts_estimated: bool = False
 
     def as_record(self, *, id_prefix: str) -> dict[str, Any]:
+        # Stable across runs: `hash()` is salted per process, so the same line
+        # would get a different id every time — which also made a second
+        # --append duplicate everything instead of recognising it.
+        digest = hashlib.sha1(f"{self.source}\x00{self.text}".encode("utf-8")).hexdigest()[:10]
         record = {
-            "id": f"{id_prefix}{abs(hash((self.source, self.text))) % 10**10:010d}",
+            "id": f"{id_prefix}{digest}",
             "ts": self.ts,
             "kind": self.kind,
             "seat": self.seat,
@@ -89,6 +94,7 @@ class Result:
     source_lines: int = 0
     attached: int = 0
     skipped_headings: int = 0
+    skipped_duplicates: int = 0
     estimated_dates: int = 0
     warnings: list[str] = field(default_factory=list)
     written: dict[str, int] = field(default_factory=dict)
@@ -361,9 +367,21 @@ def write(config: Config, result: Result, *, append: bool = False) -> dict[str, 
     written: dict[str, int] = {}
     for seat, entries in by_seat.items():
         path = ledger_path(config, seat)
-        for entry in entries:
+        # Re-importing the same source must not double the ledger. Ids are a
+        # digest of source line + text, so an entry already imported is
+        # recognisable; this is what makes a cutover re-runnable.
+        already = {row.get("id") for row in jsonl.read(path)}
+        fresh = [e for e in entries if e.as_record(id_prefix="imp")["id"] not in already]
+        skipped = len(entries) - len(fresh)
+        if skipped:
+            result.skipped_duplicates += skipped
+            result.warnings.append(
+                f"{seat or 'global'}: {skipped} entr{'y' if skipped == 1 else 'ies'} "
+                "already imported from this source and left alone"
+            )
+        for entry in fresh:
             jsonl.append(path, entry.as_record(id_prefix="imp"))
-        written[seat or "global"] = len(entries)
+        written[seat or "global"] = len(fresh)
         # An import deliberately does not archive mid-run — but a store left
         # over budget without a word is how a budget stops meaning anything.
         size = jsonl.size_kb(path)
