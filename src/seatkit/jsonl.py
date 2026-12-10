@@ -1,9 +1,14 @@
 """Append-only JSONL helpers.
 
-Appends are O(1) and whole-line. Writers take an advisory lock (`flock`) so a
-concurrent append cannot be lost by an `archive` that rewrites the same file.
-The lock is advisory and POSIX-only: it protects seats on one machine, which is
-where seatkit runs, not two machines sharing a network filesystem.
+Appends are O(1) and whole-line. Anything that rewrites a file does it through
+`update`, which holds an advisory lock (`flock`) across the whole read → modify
+→ write, so an append landing mid-operation cannot be dropped. Reads are
+deliberately lock-free: a reader may miss an entry appended a millisecond ago,
+which is cheaper than making every read contend.
+
+The lock is advisory and POSIX-only. It protects seats on one machine, which is
+what seatkit is for; two machines writing one store over a network filesystem
+is out of scope.
 """
 
 from __future__ import annotations
@@ -13,7 +18,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 try:  # POSIX only; on other platforms the lock degrades to a no-op.
     import fcntl
@@ -61,6 +66,9 @@ def append(path: Path, record: dict[str, Any]) -> None:
             handle.write(encode(record))
 
 
+T = TypeVar("T")
+
+
 def read(path: Path) -> Iterator[dict[str, Any]]:
     if not path.is_file():
         return
@@ -77,19 +85,48 @@ def read(path: Path) -> Iterator[dict[str, Any]]:
                 yield record
 
 
-def rewrite(path: Path, records: list[dict[str, Any]]) -> None:
-    """Replace a file atomically, under its lock. Used by archive, never by an agent."""
+def _write_atomic(path: Path, records: list[dict[str, Any]]) -> None:
+    """Replace a file by rename. The caller must already hold its lock."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(encode(record))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def update(
+    path: Path,
+    change: Callable[[list[dict[str, Any]]], tuple[list[dict[str, Any]] | None, T]],
+) -> T:
+    """Read, modify and write a file while holding its lock.
+
+    `change` receives the current records and returns `(new_records, value)`.
+    Returning `None` for `new_records` leaves the file untouched. Everything the
+    caller needs to do consistently with the rewrite — writing an archive file,
+    for instance — belongs inside `change`, because that is the only window in
+    which no append can interleave.
+    """
     with _locked(path):
-        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
-        tmp = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                for record in records:
-                    handle.write(encode(record))
-            tmp.replace(path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        records = list(read(path))
+        new_records, value = change(records)
+        if new_records is not None:
+            _write_atomic(path, new_records)
+    return value
+
+
+def rewrite(path: Path, records: list[dict[str, Any]]) -> None:
+    """Replace a file wholesale, under its lock.
+
+    Only safe when the caller did not base `records` on a read of the same file;
+    for read-modify-write use `update`.
+    """
+    with _locked(path):
+        _write_atomic(path, records)
 
 
 def size_kb(path: Path) -> float:

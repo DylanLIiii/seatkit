@@ -15,7 +15,7 @@ and makes them the only way to write.
 > queue, host adapters, presets and `doctor` work and are tested. `brief`,
 > `report`, `accept`, `msg` and `migrate` are declared but exit 2 with a
 > message — they are the next milestone, not silent no-ops. Ten of the fifteen
-> commands work; 35 tests cover them.
+> commands work; 36 tests cover them.
 
 ## Install
 
@@ -137,6 +137,11 @@ own copy in `.seatkit/`, in any language.
 uv venv && uv pip install -e ".[dev]"
 python -m pytest
 ```
+
+The test worth reading first is
+`test_concurrent_append_is_not_lost_by_an_archive`: it starts a second process
+appending while the first archives, and it fails if the lock does not cover the
+whole read-modify-write.
 
 See [docs/design.md](docs/design.md) for why each piece is shaped the way it is,
 and [docs/presets.md](docs/presets.md) for how to write your own preset.

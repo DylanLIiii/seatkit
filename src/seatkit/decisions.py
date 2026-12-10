@@ -71,20 +71,27 @@ def expired(config: Config) -> list[dict[str, Any]]:
 
 
 def resolve(config: Config, decision_id: str, *, answer: str, by: str) -> dict[str, Any]:
-    records = _queue(config)
-    for record in records:
-        if record.get("id") == decision_id and record.get("status") == "open":
-            record["status"] = "resolved"
-            record["answer"] = answer
-            record["resolved_by"] = by
-            record["resolved_at"] = _stamp(_now())
-            jsonl.rewrite(queue_path(config), records)
-            jsonl.append(decisions_path(config), record)
-            ledger.append(
-                config,
-                kind="decision",
-                text=f"{record['question']} → {answer} (by {by})",
-                refs=[f"decision:{decision_id}"],
-            )
-            return record
-    raise DecisionError(f"no open decision with id {decision_id!r}")
+    def change(records: list[dict[str, Any]]):
+        for record in records:
+            if record.get("id") == decision_id and record.get("status") == "open":
+                record["status"] = "resolved"
+                record["answer"] = answer
+                record["resolved_by"] = by
+                record["resolved_at"] = _stamp(_now())
+                return records, record
+        return None, None
+
+    # The queue is read and rewritten under one lock, so two seats answering at
+    # the same moment cannot both win, and neither loses a queued question.
+    record = jsonl.update(queue_path(config), change)
+    if record is None:
+        raise DecisionError(f"no open decision with id {decision_id!r}")
+
+    jsonl.append(decisions_path(config), record)
+    ledger.append(
+        config,
+        kind="decision",
+        text=f"{record['question']} → {answer} (by {by})",
+        refs=[f"decision:{decision_id}"],
+    )
+    return record

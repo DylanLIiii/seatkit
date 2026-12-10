@@ -39,12 +39,12 @@ def pending(config: Config, seat: str) -> list[dict[str, Any]]:
 
 
 def mark_read(config: Config, seat: str, ids: set[str] | None = None) -> int:
-    records = list(jsonl.read(inbox_path(config, seat)))
-    changed = 0
-    for record in records:
-        if not record.get("read") and (ids is None or record.get("id") in ids):
-            record["read"] = True
-            changed += 1
-    if changed:
-        jsonl.rewrite(inbox_path(config, seat), records)
-    return changed
+    def change(records: list[dict[str, Any]]):
+        changed = 0
+        for record in records:
+            if not record.get("read") and (ids is None or record.get("id") in ids):
+                record["read"] = True
+                changed += 1
+        return (records if changed else None), changed
+
+    return jsonl.update(inbox_path(config, seat), change)

@@ -75,11 +75,6 @@ def append(
 
     warnings: list[str] = []
     archived_to = None
-    if kind == "decision" and "all" not in config.decisions.record_when:
-        warnings.append(
-            "recorded as a decision; config says decisions are for "
-            + ", ".join(config.decisions.record_when)
-        )
 
     if jsonl.size_kb(path) > config.ledger.budget_seat_kb:
         if config.ledger.on_over_budget == "archive":
@@ -106,42 +101,46 @@ def archive(config: Config, seat: str | None = None, *, keep_ratio: float = 0.5)
     where they went. Returns the archive file, or None when nothing moved.
     """
     path = ledger_path(config, seat)
-    records = list(jsonl.read(path))
-    if not records:
-        return None
-
-    # Budget in bytes on disk, not characters: a CJK entry is ~3 bytes per
-    # character, and undercounting here leaves the file over budget right after
-    # archiving, so the next append archives again.
-    keep_bytes = int(config.ledger.budget_seat_kb * 1024 * keep_ratio)
-    kept: list[dict[str, Any]] = []
-    size = 0
-    for record in reversed(records):
-        size += jsonl.record_bytes(record)
-        if size > keep_bytes and kept:
-            break
-        kept.append(record)
-    kept.reverse()
-    moved = records[: len(records) - len(kept)]
-    if not moved:
-        return None
-
     index = _next_archive_index(config, seat)
     target = archive_path(config, seat, index)
-    jsonl.rewrite(target, moved)
-    marker = {
-        "id": uuid.uuid4().hex[:12],
-        "ts": _now(),
-        "kind": "progress",
-        "seat": seat,
-        "text": (
-            f"[archive] {len(moved)} older entries moved to {target.name} "
-            f"({moved[0]['ts']} .. {moved[-1]['ts']})"
-        ),
-        "refs": [target.name],
-    }
-    jsonl.rewrite(path, [marker, *kept])
-    return target
+
+    def change(records: list[dict[str, Any]]):
+        if not records:
+            return None, None
+
+        # Budget in bytes on disk, not characters: a CJK entry is ~3 bytes per
+        # character, and undercounting here leaves the file over budget right
+        # after archiving, so the next append archives again.
+        keep_bytes = int(config.ledger.budget_seat_kb * 1024 * keep_ratio)
+        kept: list[dict[str, Any]] = []
+        size = 0
+        for record in reversed(records):
+            size += jsonl.record_bytes(record)
+            if size > keep_bytes and kept:
+                break
+            kept.append(record)
+        kept.reverse()
+        moved = records[: len(records) - len(kept)]
+        if not moved:
+            return None, None
+
+        # Written inside the critical section: if this raises, the live ledger is
+        # left untouched rather than trimmed with nowhere to read the rest.
+        jsonl.rewrite(target, moved)
+        marker = {
+            "id": uuid.uuid4().hex[:12],
+            "ts": _now(),
+            "kind": "progress",
+            "seat": seat,
+            "text": (
+                f"[archive] {len(moved)} older entries moved to {target.name} "
+                f"({moved[0]['ts']} .. {moved[-1]['ts']})"
+            ),
+            "refs": [target.name],
+        }
+        return [marker, *kept], target
+
+    return jsonl.update(path, change)
 
 
 def total_kb(config: Config) -> float:

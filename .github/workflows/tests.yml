@@ -1,0 +1,37 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        run: uv pip install --system -e ".[dev]"
+      - name: Test
+        run: python -m pytest -q
+      - name: Build and check the wheel ships its presets
+        run: |
+          uv build
+          python - <<'PY'
+          import zipfile, glob
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          needed = [
+              f"seatkit/presets/{preset}/{f}"
+              for preset in ("research", "engineering")
+              for f in ("charter.md", "instructions.md", "defaults.toml")
+          ]
+          missing = [n for n in needed if n not in names]
+          assert not missing, f"wheel is missing preset data: {missing}"
+          print(f"{wheel}: all preset files present")
+          PY

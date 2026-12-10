@@ -24,7 +24,9 @@ def test_unknown_kind_and_empty_text_are_refused(project):
 
 
 def test_unknown_seat_is_refused(project):
-    with pytest.raises(Exception):
+    from seatkit.config import ConfigError
+
+    with pytest.raises(ConfigError):
         ledger.append(project, kind="progress", text="x", seat="nobody")
 
 
@@ -121,3 +123,43 @@ def test_archive_measures_bytes_not_characters(project):
 
 def test_record_bytes_counts_utf8(project):
     assert jsonl.record_bytes({"t": "abc"}) < jsonl.record_bytes({"t": "实验记录"})
+
+
+def test_concurrent_append_is_not_lost_by_an_archive(project):
+    """An append that lands while another process archives must survive.
+
+    The appender is a real second process holding the same advisory lock, so
+    this fails if archive reads outside the lock and writes back afterwards.
+    """
+    import subprocess
+    import sys
+    import textwrap
+
+    payload = "z" * 2000
+    for i in range(60):
+        ledger.append(project, kind="progress", text=f"{i} {payload}", seat="alpha")
+
+    appender = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent(
+                f"""
+                from seatkit import load, ledger
+                config = load({str(project.path)!r})
+                for i in range(40):
+                    ledger.append(config, kind="progress", text=f"concurrent-{{i}}", seat="alpha")
+                """
+            ),
+        ]
+    )
+    ledger.archive(project, "alpha")
+    assert appender.wait(timeout=60) == 0
+
+    live = [e["text"] for e in ledger.entries(project, "alpha")]
+    archived = []
+    for path in sorted((project.store / "ledger" / "archive").glob("alpha-*.jsonl")):
+        archived += [e["text"] for e in jsonl.read(path)]
+    seen = set(live) | set(archived)
+    missing = [f"concurrent-{i}" for i in range(40) if f"concurrent-{i}" not in seen]
+    assert missing == [], f"lost {len(missing)} concurrent appends: {missing[:5]}"
