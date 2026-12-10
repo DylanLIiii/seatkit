@@ -1,0 +1,16 @@
+# Config defaults installed by `seatkit init --preset engineering`.
+[ledger]
+budget_seat_kb = 200
+budget_total_kb = 1024
+on_over_budget = "archive"
+
+[decisions]
+record_when = ["cross_seat_schedule", "external_contract"]
+default_timeout_hours = 24
+on_timeout = "escalate"
+
+[report]
+required = ["scope", "change", "verification", "risk", "rollback"]
+
+[monitor]
+mode = "host-pull"

@@ -1,0 +1,18 @@
+# Config defaults installed by `seatkit init --preset research`.
+[ledger]
+budget_seat_kb = 200
+budget_total_kb = 1024
+on_over_budget = "archive"
+
+[decisions]
+# A research project's record keeps method choices too: they are the expensive
+# decisions to revisit later.
+record_when = ["cross_seat_schedule", "external_contract", "milestone"]
+default_timeout_hours = 24
+on_timeout = "escalate"
+
+[report]
+required = ["hypothesis", "setup", "baseline", "result", "decision"]
+
+[monitor]
+mode = "host-pull"

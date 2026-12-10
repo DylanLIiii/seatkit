@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "seatkit"
+version = "0.1.0"
+description = "Coordination core for a project run by several agent seats: seats, ledger, decisions, host adapters."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+keywords = ["agents", "coordination", "project-management", "ledger"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.scripts]
+seatkit = "seatkit.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/seatkit"]
+
+[tool.hatch.build]
+# Preset content is data, not code, and must ship in the wheel.
+artifacts = ["src/seatkit/presets/**/*.md", "src/seatkit/presets/**/*.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

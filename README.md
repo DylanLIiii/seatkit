@@ -1,0 +1,144 @@
+# seatkit
+
+A small CLI that holds the coordination state for a project run by several
+agent **seats** — one coordinator plus a few area owners, each running in its
+own session on its own host.
+
+The point is that coordination rules only survive if a command enforces them.
+Written-down process drifts: the prose says "keep the ledger coarse" and a
+year later the ledger is megabytes of running commentary; the prose says "no
+scripts" and the project has a dozen; the prose assumes every host can be woken
+from outside, and half of them cannot. seatkit takes the parts that must hold
+and makes them the only way to write.
+
+> **Status: alpha (milestone 1).** The config, ledger, registry, decision
+> queue, host adapters, presets and `doctor` work and are tested. `brief`,
+> `report`, `accept`, `msg` and `migrate` are declared but exit 2 with a
+> message — they are the next milestone, not silent no-ops. Ten of the fifteen
+> commands work; 35 tests cover them.
+
+## Install
+
+Python 3.11 or newer, no dependencies.
+
+```sh
+uv tool install git+https://github.com/DylanLIiii/seatkit
+# or, inside a project
+uv pip install git+https://github.com/DylanLIiii/seatkit
+```
+
+## Quick start
+
+```sh
+# 1. choose a working style and a store outside the repo
+seatkit init --preset research --store ~/.local/share/seatkit/myproject
+
+# 2. fill in .seatkit/charter.md, then declare seats in .seatkit/seatkit.toml
+#    [seats.train]
+#    host = "local"
+#    scope = ["training", "data"]
+
+# 3. check the setup
+seatkit doctor
+
+# 4. work
+seatkit log "baseline reproduced at 41.2" --kind exp --seat train
+seatkit decide ask "Drop the v1 protocol?" --owner alice --default no
+seatkit render --seat train          # Markdown view, safe to delete
+seatkit ring --seat train --message "look at run 7"
+seatkit digest --seat train          # inbox + open decisions + recent entries
+seatkit digest --seat train --ack    # ...and mark the inbox read
+```
+
+## The five ideas
+
+**Seats, not sessions.** A seat is a declared role with a scope, a host and a
+reference the host can address. Declarations live in `.seatkit/seatkit.toml`,
+which a human owns; the mutable part (last seen, current brief) lives in the
+store. One source of truth each.
+
+**The store is outside the repo.** Ledgers, reports and decisions go to a path
+given once in `[project].store`. Absolute paths appear there and nowhere else,
+so moving a machine or a filesystem is a one-line change rather than a
+code-wide search.
+
+**The ledger is append-only, through the CLI.** Entries are JSONL, written by
+`seatkit log`. Markdown is a *rendered view* (`seatkit render`) that can be
+deleted and rebuilt. Each seat's ledger has a size budget; crossing it archives
+the oldest entries and leaves an index entry behind pointing at the archive
+file, so history is never silently lost and the live file stays readable.
+
+**A question with no answer is escalated, never executed.** `seatkit decide
+ask` queues a question with an owner, a default and a deadline. When the
+deadline passes, `doctor` reports it and nothing else happens. Auto-executing
+the default (`on_timeout = "execute_default"`) is **reserved and not
+implemented**: `doctor` rejects the value rather than accept a setting that
+looks automatic while nothing acts on it.
+
+**Hosts declare what they can do.** Some hosts accept injected content and can
+be woken from outside; some can only be read when the seat itself asks.
+`seatkit ring` delivers on the first kind and, on the second, writes the
+message into the seat's inbox, prints the command the seat should run
+(`seatkit digest`) and exits 3 — "left, not delivered", distinct from an error. seatkit hardcodes no
+third-party command surface: `command` and `smoke` come from config, and
+`doctor` runs the smoke check so a host CLI that changed under you surfaces as
+a failure instead of silence.
+
+And one non-feature: **seatkit never leaves a resident process behind.**
+Anything periodic is an idempotent command (`doctor`, `digest`) that the
+machine's own scheduler calls. A coordinator process that quietly dies takes
+the coordination with it.
+
+## Commands
+
+| Command | Status | What it does |
+| --- | --- | --- |
+| `init` | ✅ | write config, charter, instructions and the store skeleton |
+| `doctor` | ✅ | every health check, read-only, `--json` for other tools |
+| `seat` | ✅ | `list` / `show` / `set` / `rm` the registry |
+| `log` | ✅ | append a ledger entry; enforces the budget |
+| `render` | ✅ | write the Markdown view of a ledger |
+| `archive` | ✅ | move older entries out, leaving an index entry |
+| `decide` | ✅ | `ask` / `resolve` / `list` the decision queue |
+| `ring` | ✅ | wake a seat, or leave it a pull command |
+| `digest` | ✅ | a seat's inbox, open decisions and recent entries (`--ack` to mark read) |
+| `preset` | ✅ | show the shipped setup presets |
+| `brief` | ⏳ | assignment with a mandatory report path and accept check |
+| `report` | ⏳ | seat deliverable, checked against the brief's fields |
+| `accept` | ⏳ | run the brief's declared checks, record pass/reject |
+| `msg` | ⏳ | enveloped messages between seats |
+| `migrate` | ⏳ | one-off import of an existing Markdown ledger |
+
+## Presets
+
+A preset is the project's working style, in three files: a charter template,
+instructions for how coordination thinks, and the config defaults that enforce
+them (what a report must contain, what reaches the decision record).
+
+- **`research`** — for projects whose main risk is not knowing yet whether
+  something works. Reports need a hypothesis, setup, baseline, result and
+  decision; method choices reach the decision record.
+- **`engineering`** — for delivery projects whose main risk is that something
+  must keep working for other people. Reports need scope, change,
+  verification, risk and rollback.
+
+```sh
+seatkit preset                                   # list them
+seatkit preset research                          # read the instructions
+seatkit preset engineering --file defaults.toml  # read the config defaults
+```
+
+The shipped presets are English templates; a project is expected to edit its
+own copy in `.seatkit/`, in any language.
+
+## Development
+
+```sh
+uv venv && uv pip install -e ".[dev]"
+python -m pytest
+```
+
+See [docs/design.md](docs/design.md) for why each piece is shaped the way it is,
+and [docs/presets.md](docs/presets.md) for how to write your own preset.
+
+MIT licensed.

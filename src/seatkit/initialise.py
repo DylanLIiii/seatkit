@@ -1,0 +1,122 @@
+"""`seatkit init`: write the project's config, charter and store skeleton."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import presets, store
+from .config import CONFIG_DIR, CONFIG_NAME
+
+
+class InitError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class InitResult:
+    config_path: Path
+    charter_path: Path
+    instructions_path: Path
+    store_path: Path
+    preset: str
+
+
+def _toml_string(value: object) -> str:
+    """A TOML basic string: backslashes and quotes escaped."""
+    text = str(value).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{text}"'
+
+
+def _toml_table(name: str, values: dict) -> list[str]:
+    lines = [f"[{name}]"]
+    for key, value in values.items():
+        if isinstance(value, bool):
+            lines.append(f"{key} = {str(value).lower()}")
+        elif isinstance(value, (int, float)):
+            lines.append(f"{key} = {value}")
+        elif isinstance(value, (list, tuple)):
+            rendered = ", ".join(_toml_string(item) for item in value)
+            lines.append(f"{key} = [{rendered}]")
+        else:
+            lines.append(f"{key} = {_toml_string(value)}")
+    return lines
+
+
+def render_config(*, name: str, store_path: Path, preset: str) -> str:
+    defaults = presets.defaults(preset)
+    lines = [
+        f"# seatkit config for {name}. Written by `seatkit init --preset {preset}`.",
+        "# Absolute paths belong here and nowhere else.",
+        "",
+        "[project]",
+        f"name = {_toml_string(name)}",
+        f"preset = {_toml_string(preset)}",
+        f"charter = {_toml_string(f'{CONFIG_DIR}/charter.md')}",
+        f"store = {_toml_string(store_path)}",
+        "",
+    ]
+    for section in ("ledger", "decisions", "report", "monitor"):
+        if section in defaults:
+            lines.extend(_toml_table(section, defaults[section]))
+            lines.append("")
+    lines.extend(
+        [
+            "[hosts]",
+            'default = "local"',
+            "",
+            "# Declare a host by the CLI that drives it. seatkit hardcodes no",
+            "# third-party command surface: `command` is what `ring` calls, and",
+            "# `smoke` is what `doctor` runs to prove the host still answers.",
+            '# [hosts.example]',
+            '# kind = "command"',
+            '# command = "example-cli send"',
+            '# smoke = "example-cli --version"',
+            "# can_inject = true",
+            "# can_wake = true",
+            "",
+            "# One table per seat. `ref` is how the host addresses it.",
+            "[seats.coordinator]",
+            'host = "local"',
+            'role = "coordinator"',
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def run(
+    *,
+    root: Path,
+    store_path: Path,
+    preset: str = "research",
+    name: str | None = None,
+    force: bool = False,
+) -> InitResult:
+    if preset not in presets.AVAILABLE:
+        raise InitError(f"unknown preset {preset!r}; available: {', '.join(presets.AVAILABLE)}")
+
+    config_dir = root / CONFIG_DIR
+    config_path = config_dir / CONFIG_NAME
+    if config_path.exists() and not force:
+        raise InitError(f"{config_path} already exists; pass --force to overwrite the config")
+
+    store_path = store_path.expanduser()
+    if not store_path.is_absolute():
+        raise InitError(f"--store must be an absolute path, got {store_path}")
+
+    project_name = name or root.resolve().name
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        render_config(name=project_name, store_path=store_path, preset=preset), encoding="utf-8"
+    )
+    charter_path, instructions_path = presets.install(preset, config_dir)
+    store.ensure(store_path)
+
+    return InitResult(
+        config_path=config_path,
+        charter_path=charter_path,
+        instructions_path=instructions_path,
+        store_path=store_path,
+        preset=preset,
+    )

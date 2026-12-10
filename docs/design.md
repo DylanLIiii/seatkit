@@ -1,0 +1,153 @@
+# Design notes
+
+Why each piece is shaped the way it is. The short version: this tool exists
+because a coordination process that was written down only as prose drifted from
+what the project actually ran, and the parts that held were exactly the parts a
+command or a hook enforced.
+
+## The failure modes this is a response to
+
+Written coordination process drifts from what a project actually runs. These are
+the failure modes this tool is shaped against. None of them needs a villain —
+each is what happens when a rule has no enforcement point.
+
+- **Size rules do not hold.** "Keep the ledger coarse, do not write a running
+  commentary" is unenforceable prose. An agent appending on every step turns a
+  ledger into megabytes, and restatements of a goal bury the few real
+  decisions.
+- **Two sources of truth appear.** When the seat roster exists both as a
+  constant in code and as a config file, whichever one a given script reads
+  becomes the real one, and they diverge silently.
+- **Hardcoded absolute paths break together.** One storage path written in
+  several files means a filesystem move breaks all of them at once.
+- **A resident coordinator is a single point of silence.** A long-running
+  process driven by a session-local scheduler stops when the session or the
+  machine goes away, and nothing reports that coordination has ceased.
+- **Hooks behave differently per host.** One agent runtime may accept injected
+  content while another only lets a tool call be approved or refused. Any
+  mechanism built on injection does nothing at all on the second kind, without
+  erroring.
+
+Every design decision below is one of those, inverted.
+
+## Decisions
+
+### The ledger is JSONL and the CLI is the only writer
+
+An entry is a record with a timestamp, a kind, a seat and text. Markdown is
+produced by `render` and carries a generated-file banner. If agents can edit
+the Markdown, then the Markdown is the state, and nothing can enforce a budget
+or a schema on it.
+
+The budget is per seat and global, in kilobytes, with `on_over_budget =
+"archive"` by default. Archiving moves the oldest entries into
+`ledger/archive/<seat>-<n>.jsonl` and leaves one index entry in the live file
+naming the archive and the time range it covers. Nothing is deleted, the live
+file stays small, and a reader can see that there is more.
+
+`warn` exists for projects that would rather be told than have files move. It
+is a worse default: a warning that nobody reads is how the original ledger
+reached megabytes.
+
+### The store is external and declared once
+
+`[project].store` is the only absolute path in the system. The repo holds
+`.seatkit/seatkit.toml` and a charter; everything mutable — ledgers, reports,
+decisions, seat state — lives in the store. This keeps generated state out of
+pull requests and makes a filesystem migration a one-line edit.
+
+### Config declares, store records
+
+A seat's identity (host, ref, scope, model) is a declaration a human owns, so
+it belongs in the config file under version control. A seat's state (last seen,
+current brief) is recorded by the tool, so it belongs in the store.
+
+`seat set` therefore prints the TOML block to add rather than writing the
+config itself. Two writers to one file is how the roster split into two shapes
+last time.
+
+### Decisions escalate by default
+
+`decide ask` takes an owner, options, a default and a deadline. At the deadline,
+with `on_timeout = "escalate"` (the default), `doctor` reports it as a problem
+and nothing happens on its own.
+
+The alternative — executing the default when the deadline passes — is
+genuinely useful for an unattended queue. It is **reserved and not implemented**
+in 0.1.0: `on_timeout = "execute_default"` is rejected by `doctor` rather than
+accepted, because a setting that looks automatic while nothing acts on it is
+worse than no setting. Acting for someone because they were slow to answer is
+also a governance choice an owner has to make deliberately, not a default a
+tool ships.
+
+### Hosts declare capabilities; nothing is assumed
+
+A host adapter answers two questions: can content be injected, and can the seat
+be woken from outside. `ring` has both shapes:
+
+- woken host → deliver, exit 0;
+- pull-only host → write the message into the seat's inbox, print the command
+  the seat should run, exit 3.
+
+`digest` shows the inbox but does not consume it. Marking mail read needs
+`--ack`, because `digest` is meant to be called by a scheduler, and a scheduled
+run whose output nobody reads must not silently eat a seat's messages.
+
+Exit 3 is distinct so a caller can tell "not delivered, by design" from a
+failure. A pull-only host is not a degraded host; it is the common case, and
+treating it as the fallback shape is what keeps the tool honest on hosts that
+cannot be pushed to.
+
+`command` and `smoke` are config, not code. Third-party CLIs change; `doctor`
+runs the smoke command so that shows up as a failing check.
+
+### No resident process
+
+`doctor` and `digest` are idempotent commands that print and exit. Whatever
+runs them on a schedule is the machine's own scheduler, owned by whoever owns
+the machine. seatkit installs no cron entry, no daemon, no watcher. The failure
+mode of a scheduler the operator already watches is visible; the failure mode
+of a tool's own background process is silence.
+
+### Fifteen top-level commands, and a visible edge
+
+Command count is a budget too: ten implemented, five declared. The ones that
+are not implemented yet are
+declared, documented as ⏳, and exit 2 with a message naming what is missing —
+rather than being absent (so a script "works" by doing nothing) or stubbed to
+return success.
+
+## What is deliberately out of scope
+
+- **Worker or account pools.** Load-balancing short-lived workers across
+  accounts, with trust files, is the most project-specific machinery in the
+  system that inspired this, and the hardest to generalise. Later, as an
+  optional plugin, if at all.
+- **A scheduler.** See above.
+- **A review or PR gate.** Projects already have CI for this.
+- **Cost accounting and dashboards.** Read the JSONL.
+
+### Concurrency, honestly
+
+Appends and rewrites take an advisory `flock` on a sidecar lock file, so an
+`archive` that rewrites a ledger cannot drop a concurrent append from another
+seat. That covers seats on one machine, which is what seatkit is for. It is not
+a distributed lock: two machines writing one store over a network filesystem is
+out of scope.
+
+### Sizes are measured in bytes
+
+The ledger budget is bytes on disk, not characters. A ledger written in Chinese,
+Japanese or Korean costs about three bytes per character, so counting characters
+would leave a file over budget immediately after archiving — and then archive
+again on the next append, producing one tiny archive file per entry.
+
+## Testing
+
+`pytest`. The tests that matter most are the ones asserting the invariants
+above: archiving loses no entries and leaves an index entry, a CJK ledger is
+under budget after archiving and does not re-archive on the next append, `warn`
+mode does not move files, `digest` does not consume mail without `--ack`, a seat
+on an undeclared host is a `doctor` problem, a host without a smoke command
+fails its check, a reserved `on_timeout` is rejected with a reason, and
+unimplemented commands exit 2.
