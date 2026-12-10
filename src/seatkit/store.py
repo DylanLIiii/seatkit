@@ -60,6 +60,11 @@ def outbox_path(config: Config, seat: str) -> Path:
     return config.store / "messages" / seat / "sent.jsonl"
 
 
+def sequence_path(config: Config) -> Path:
+    """A store-wide monotonic counter, so two files can be merged in true order."""
+    return config.store / "state" / "sequence.jsonl"
+
+
 def assignments_path(config: Config) -> Path:
     return config.store / "assignments" / "briefs.jsonl"
 

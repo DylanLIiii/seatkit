@@ -22,13 +22,12 @@ from .config import KNOWN_KINDS, Config, ConfigError, load
 from .ledger import LedgerError
 
 NOT_YET = {
-    "msg": "enveloped messages between seats",
     "migrate": "one-off import of an existing Markdown ledger",
 }
 
 IMPLEMENTED = (
     "init, doctor, seat, log, render, archive, decide, ring, digest, preset, "
-    "brief, report, accept"
+    "brief, report, accept, msg"
 )
 
 
@@ -228,7 +227,10 @@ def cmd_digest(args: argparse.Namespace) -> int:
     _out()
     _out(f"inbox ({len(waiting)} unread):")
     for record in waiting:
-        _out(f"  - {record['id']} from {record.get('from', '?')} at {record.get('ts')}: {record.get('text')}")
+        _out(
+            f"  - {record['id']} from {record.get('from', '?')} at {record.get('ts')}: "
+            + inbox.summarise(record)
+        )
     _out()
     _out(f"open decisions you own ({len(open_for_seat)}):")
     for item in open_for_seat:
@@ -438,6 +440,69 @@ def cmd_accept(args: argparse.Namespace) -> int:
     return 0 if outcome.ok else 1
 
 
+def cmd_msg(args: argparse.Namespace) -> int:
+    config = _load(args)
+    if args.msg_command == "send":
+        config.seat(args.to)  # both ends must be declared seats
+        config.seat(args.sender)
+        record = inbox.leave(
+            config,
+            args.to,
+            args.text,
+            sender=args.sender,
+            subject=args.subject,
+            kind=args.kind,
+            refs=args.ref or [],
+        )
+        _out(f"{record['id']} → {args.to} (from {args.sender}, {args.kind})")
+        if not args.ring:
+            _out(f"the seat sees it with: seatkit digest --seat {args.to}")
+            return 0
+        seat = config.seat(args.to)
+        adapter = hosts.adapter(config, seat.host)
+        ring = adapter.ring(seat.ref, inbox.summarise(record))
+        if ring.delivered:
+            _out(f"rang {args.to}: {ring.detail}")
+            return 0
+        # The envelope is already stored, so nothing is lost either way; the
+        # exit code distinguishes "cannot be woken" from "the host broke".
+        _out(f"could not wake {args.to}: {ring.detail}")
+        _out(f"the seat collects it with: seatkit digest --seat {args.to}")
+        return 4 if ring.error else 3
+
+    if args.msg_command == "inbox":
+        config.seat(args.seat)
+        rows = inbox.received(config, args.seat) if args.all else inbox.pending(config, args.seat)
+        if args.json:
+            _out(json.dumps(rows, ensure_ascii=False, indent=2))
+            return 0
+        if not rows:
+            _out(f"nothing {'' if args.all else 'unread '}for {args.seat}")
+            return 0
+        for record in rows:
+            mark = " " if record.get("read") else "•"
+            _out(f"{mark} {record['id']} {record.get('ts')} from {record.get('from')}: {inbox.summarise(record)}")
+        if not args.all:
+            _out()
+            _out(f"mark them read with: seatkit digest --seat {args.seat} --ack")
+        return 0
+
+    # log
+    config.seat(args.seat)
+    rows = inbox.conversation(config, args.seat)
+    if args.json:
+        _out(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        _out(f"no messages to or from {args.seat}")
+        return 0
+    for record in rows:
+        arrow = "←" if record.get("direction") == "in" else "→"
+        other = record.get("from") if record.get("direction") == "in" else record.get("to")
+        _out(f"{record.get('ts')} {arrow} {other:<10} {record['id']}  {inbox.summarise(record)}")
+    return 0
+
+
 def cmd_not_yet(args: argparse.Namespace) -> int:
     what = NOT_YET[args.command]
     _out(f"`seatkit {args.command}` is not implemented in this milestone: {what}.")
@@ -608,6 +673,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not run the declared checks (recorded in the acceptance log)",
     )
     p_accept.set_defaults(func=cmd_accept)
+
+    p_msg = subparsers.add_parser(
+        "msg", help="an envelope between two seats, stored at both ends"
+    )
+    msg_sub = p_msg.add_subparsers(dest="msg_command", required=True)
+    m_send = msg_sub.add_parser("send")
+    m_send.add_argument("text")
+    m_send.add_argument("--to", required=True)
+    m_send.add_argument("--from", dest="sender", required=True)
+    m_send.add_argument("--subject")
+    m_send.add_argument("--kind", default="note", choices=inbox.KINDS)
+    m_send.add_argument("--ref", action="append", help="repeatable: a brief or decision id")
+    m_send.add_argument("--ring", action="store_true", help="also wake the recipient's host")
+    m_inbox = msg_sub.add_parser("inbox")
+    m_inbox.add_argument("--seat", required=True)
+    m_inbox.add_argument("--all", action="store_true", help="include messages already read")
+    m_inbox.add_argument("--json", action="store_true")
+    m_log = msg_sub.add_parser("log", help="everything a seat sent and received")
+    m_log.add_argument("--seat", required=True)
+    m_log.add_argument("--json", action="store_true")
+    p_msg.set_defaults(func=cmd_msg)
 
     p_preset = subparsers.add_parser("preset", help="show the shipped setup presets")
     p_preset.add_argument("name", nargs="?", choices=presets.AVAILABLE)

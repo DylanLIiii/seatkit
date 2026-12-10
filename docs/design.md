@@ -144,6 +144,20 @@ chosen so that an interruption leaves a state `doctor` can name:
 The alternative — flipping status first — would leave a brief claiming a report
 that was never written, which looks exactly like a healthy brief.
 
+### An envelope, not a chat
+
+`msg` exists because host-native chat disappears with the session, and because
+"who was told what" is a coordination fact, not a transcript. One envelope is
+written to the recipient's inbox and to the sender's `sent.jsonl` with a single
+id; `read` belongs to the recipient and is not copied. A seat's audit view
+merges both files, ordered by a store-wide counter — timestamps have
+one-second resolution, which cannot order two messages sent in the same second,
+and the counter costs one locked increment per message at a volume measured in
+messages per hour.
+
+seatkit does not try to be the chat. `--ring` hands the notification to the
+host that already wakes people; the envelope is the record that outlives it.
+
 ### No resident process
 
 `doctor` and `digest` are idempotent commands that print and exit. Whatever
@@ -154,8 +168,8 @@ of a tool's own background process is silence.
 
 ### Fifteen top-level commands, and a visible edge
 
-Command count is a budget too: thirteen implemented, two declared (`msg`,
-`migrate`). The ones that are not implemented yet are
+Command count is a budget too: fourteen implemented, one declared
+(`migrate`). The one that is not implemented yet is
 declared, documented as ⏳, and exit 2 with a message naming what is missing —
 rather than being absent (so a script "works" by doing nothing) or stubbed to
 return success.

@@ -37,7 +37,7 @@ def test_log_render_and_seat_list(tmp_path: Path, capsys):
 
 
 def test_unimplemented_commands_exit_two(tmp_path: Path, capsys):
-    for name in ("msg", "migrate"):
+    for name in ("migrate",):
         assert main([name]) == 2
         assert "not implemented in this milestone" in capsys.readouterr().out
 

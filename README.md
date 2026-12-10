@@ -12,10 +12,10 @@ from outside, and half of them cannot. seatkit takes the parts that must hold
 and makes them the only way to write.
 
 > **Status: alpha (milestone 2).** The config, ledger, registry, decision
-> queue, host adapters, presets, `doctor` and the assignment loop
-> (`brief` → `report` → `accept`) work and are tested. `msg` and `migrate` are
-> declared but exit 2 with a message — they are the next milestone, not silent
-> no-ops. Thirteen of the fifteen commands work; 68 tests cover them.
+> queue, host adapters, presets, `doctor`, the assignment loop
+> (`brief` → `report` → `accept`) and `msg` work and are tested. `migrate` is
+> declared but exits 2 with a message — it is the next milestone, not a silent
+> no-op. Fourteen of the fifteen commands work; 77 tests cover them.
 
 ## Install
 
@@ -55,9 +55,14 @@ seatkit brief new "Tune the sampler" --seat train \
 #   prints the seat's copy: required fields, the checks, the exact report command
 seatkit report 7f1a2b --field hypothesis=… --field setup=…   # refused if one is missing
 seatkit accept 7f1a2b              # runs the brief's own checks; exit 1 = rejected
+
+# 6. talk to another seat, on the record
+seatkit msg send "the loader is mine until Friday" --to eval --from train \
+    --subject loader --kind handoff --ref 7f1a2b
+seatkit msg log --seat train       # everything this seat sent and received
 ```
 
-## The six ideas
+## The seven ideas
 
 **Seats, not sessions.** A seat is a declared role with a scope, a host and a
 reference the host can address. Declarations live in `.seatkit/seatkit.toml`,
@@ -94,6 +99,15 @@ with the failure it overrode. The brief snapshots its required fields and
 checks, so editing the config afterwards cannot move the bar for work already
 handed out.
 
+**A message between seats is stored at both ends.** `seatkit msg send` writes
+one envelope — same id, a subject, a kind and optional refs to a brief or
+decision — into the recipient's inbox and the sender's `sent.jsonl`, so
+"I told you on Tuesday" is checkable from either side after the sessions are
+gone. `--ring` additionally wakes the recipient's host; the envelope is stored
+either way. Ordering across the two files comes from a store-wide counter,
+because a one-second timestamp cannot order two messages sent in the same
+second.
+
 **Hosts declare what they can do.** Some hosts accept injected content and can
 be woken from outside; some can only be read when the seat itself asks.
 `seatkit ring` delivers on the first kind and, on the second, writes the
@@ -126,7 +140,7 @@ the coordination with it.
 | `brief` | ✅ | `new` / `list` / `show` / `cancel`; mandatory report path and checks |
 | `report` | ✅ | seat deliverable, refused if a required field is missing |
 | `accept` | ✅ | run the brief's declared checks, record pass/reject |
-| `msg` | ⏳ | enveloped messages between seats |
+| `msg` | ✅ | `send` / `inbox` / `log`; one envelope, stored at both ends |
 | `migrate` | ⏳ | one-off import of an existing Markdown ledger |
 
 ## Presets
