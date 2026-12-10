@@ -755,7 +755,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_migrate.add_argument("--markdown", action="append", help="repeatable: a Markdown ledger")
     p_migrate.add_argument("--registry", help="a registry JSON file to turn into config blocks")
-    p_migrate.add_argument("--seat", help="attribute entries to this seat unless a heading says otherwise")
+    p_migrate.add_argument(
+        "--seat",
+        help="attribute every entry to this seat; without it, a heading that is exactly "
+        "a seat name owns the entries under it",
+    )
     p_migrate.add_argument("--write", action="store_true", help="actually append the entries")
     p_migrate.add_argument(
         "--append", action="store_true", help="allow writing into a ledger that already has entries"

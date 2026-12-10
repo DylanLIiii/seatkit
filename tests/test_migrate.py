@@ -58,10 +58,56 @@ def test_a_heading_with_a_date_and_a_seat_sets_both(project):
     assert [e.seat for e in result.entries] == [None, None, None, "alpha", "alpha"]
 
 
+def test_a_heading_that_merely_mentions_a_seat_does_not_hijack_the_rest(project):
+    """Found on real data: `## dataset handoff` inside another seat's ledger."""
+    text = "# gamma\n\n## 2026-11-03 alpha handoff\n\n- did a thing\n"
+    result = migrate.parse_markdown(text, source="l.md", seats=["alpha"])
+    assert [e.seat for e in result.entries] == [None]
+    # ...while a heading that *is* the seat name still owns what follows.
+    text = "## 2026-11-03 — alpha\n\n- did a thing\n"
+    result = migrate.parse_markdown(text, source="l.md", seats=["alpha"])
+    assert [e.seat for e in result.entries] == ["alpha"]
+
+
+def test_an_explicit_seat_beats_anything_the_file_says(project):
+    text = "## alpha\n\n- did a thing\n"
+    result = migrate.parse_markdown(
+        text, source="l.md", seats=["alpha", "beta"], default_seat="beta", follow_headings=False
+    )
+    assert [e.seat for e in result.entries] == ["beta"]
+
+
+def test_a_write_that_leaves_a_seat_over_budget_says_so(project):
+    from dataclasses import replace
+
+    from seatkit.config import Ledger
+
+    tight = replace(project, ledger=Ledger(budget_seat_kb=1))
+    result = _parse(LEDGER * 40, seats=tight.seats, default_seat="alpha")
+    migrate.write(tight, result)
+    assert any("over the 1 KB budget" in w for w in result.warnings)
+    assert any("seatkit archive --seat alpha" in w for w in result.warnings)
+
+
 def test_an_indented_line_belongs_to_the_entry_above(project):
     result = _parse(LEDGER, seats=project.seats, default_seat="alpha")
     assert result.attached == 1
     assert "the sweep script is in tools/" in result.entries[3].text
+
+
+def test_a_numbered_sub_list_is_detail_of_the_bullet_above(project):
+    text = "## 2026-11-03\n\n- shipped three models\n  1. the first one\n  2. the second one\n"
+    result = _parse(text, seats=project.seats)
+    assert len(result.entries) == 1
+    assert result.attached == 2
+    assert "the second one" in result.entries[0].text
+
+
+def test_a_uniformly_indented_file_does_not_collapse_into_one_entry(project):
+    text = "## 2026-11-03\n\n  - first thing\n  - second thing\n  - third thing\n"
+    result = _parse(text, seats=project.seats)
+    assert len(result.entries) == 3
+    assert result.attached == 0
 
 
 def test_a_fenced_block_is_not_read_as_a_heading(project):

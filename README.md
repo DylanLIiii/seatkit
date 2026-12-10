@@ -14,7 +14,7 @@ and makes them the only way to write.
 > **Status: alpha (milestone 3).** All fifteen commands are implemented and
 > tested: config, ledger, registry, decision queue, host adapters, presets,
 > `doctor`, the assignment loop (`brief` → `report` → `accept`), `msg` and
-> `migrate`. 97 tests cover them. Alpha still means the config schema may
+> `migrate`. 102 tests cover them. Alpha still means the config schema may
 > change before 1.0.
 
 ## Install

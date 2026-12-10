@@ -148,12 +148,16 @@ def _kind_of(text: str) -> tuple[str, str]:
 
 
 def _seat_in_heading(title: str, known: dict[str, str]) -> str | None:
-    """A heading may carry a date, a seat name, or both: check every token."""
-    for token in re.split(r"[^\w\-]+", title):
-        match = known.get(token.casefold())
-        if match:
-            return match
-    return None
+    """A heading owns a seat only when, dates and punctuation aside, it *is* that name.
+
+    Matching any token would let `## dataset handoff`, written inside another
+    seat's own ledger, silently move every entry after it to `dataset`. Found
+    by importing a real 4000-line ledger, where exactly that happened.
+    """
+    stripped = DATE.sub(" ", title)
+    stripped = TIME.sub(" ", stripped)
+    stripped = re.sub(r"[^\w\-]+", " ", stripped).strip()
+    return known.get(stripped.casefold())
 
 
 def parse_markdown(
@@ -163,6 +167,7 @@ def parse_markdown(
     seats: Iterable[str] = (),
     default_seat: str | None = None,
     fallback_date: str | None = None,
+    follow_headings: bool = True,
 ) -> Result:
     """Turn a hand-kept Markdown ledger into entries, accounting for every line.
 
@@ -180,6 +185,7 @@ def parse_markdown(
     heading_seat: str | None = None
     in_fence = False
     last: Entry | None = None
+    last_indent = 0
 
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.rstrip()
@@ -196,7 +202,7 @@ def parse_markdown(
             found = _find_date(title)
             if found:
                 heading_date = found
-            named = _seat_in_heading(title, known)
+            named = _seat_in_heading(title, known) if follow_headings else None
             if named:
                 heading_seat = named
             result.skipped_headings += 1
@@ -205,10 +211,13 @@ def parse_markdown(
 
         result.source_lines += 1
         bullet = BULLET.match(line)
-        indented = raw[:1].isspace() and not bullet
-        if last is not None and (in_fence or indented):
-            # More of the entry above, not a new one. Keeping it attached is
-            # what makes the import faithful rather than merely lossless.
+        indent = len(line) - len(line.lstrip())
+        # Nesting means subordination: a line indented deeper than the entry
+        # that opened the block is more of that entry, including a numbered
+        # sub-list, which is how detail is actually written. Comparing against
+        # the opening indent — rather than "is it indented at all" — keeps a
+        # uniformly indented file from collapsing into one entry.
+        if last is not None and (in_fence or indent > last_indent):
             last.text = f"{last.text}\n{stripped}"
             result.attached += 1
             continue
@@ -241,6 +250,7 @@ def parse_markdown(
         )
         result.entries.append(entry)
         last = entry
+        last_indent = indent
 
     if result.estimated_dates:
         result.warnings.append(
@@ -354,6 +364,15 @@ def write(config: Config, result: Result, *, append: bool = False) -> dict[str, 
         for entry in entries:
             jsonl.append(path, entry.as_record(id_prefix="imp"))
         written[seat or "global"] = len(entries)
+        # An import deliberately does not archive mid-run — but a store left
+        # over budget without a word is how a budget stops meaning anything.
+        size = jsonl.size_kb(path)
+        if size > config.ledger.budget_seat_kb:
+            result.warnings.append(
+                f"{seat or 'global'} is now {size:.0f} KB, over the "
+                f"{config.ledger.budget_seat_kb} KB budget; run "
+                f"`seatkit archive{'' if seat is None else f' --seat {seat}'}`"
+            )
     result.written = written
     return written
 
@@ -378,6 +397,8 @@ def run(
             seats=config.seats,
             default_seat=seat,
             fallback_date=fallback_date,
+            # An explicit --seat means every entry is that seat's.
+            follow_headings=seat is None,
         )
         combined.entries += part.entries
         combined.source_lines += part.source_lines
