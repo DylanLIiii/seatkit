@@ -19,12 +19,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      # A uv-managed virtualenv: the runner's system Python is externally
-      # managed, so `--system` installs are refused there.
+      # setup-uv with python-version already creates and exports a venv
+      # (VIRTUAL_ENV), so do not create another one: the runner's system Python
+      # is externally managed and `--system` installs are refused there.
       - name: Install
-        run: |
-          uv venv
-          uv pip install -e ".[dev]"
+        run: uv pip install -e ".[dev]"
 
       - name: Test
         run: uv run python -m pytest -q
