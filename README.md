@@ -11,11 +11,11 @@ scripts" and the project has a dozen; the prose assumes every host can be woken
 from outside, and half of them cannot. seatkit takes the parts that must hold
 and makes them the only way to write.
 
-> **Status: alpha (milestone 2).** The config, ledger, registry, decision
-> queue, host adapters, presets, `doctor`, the assignment loop
-> (`brief` → `report` → `accept`) and `msg` work and are tested. `migrate` is
-> declared but exits 2 with a message — it is the next milestone, not a silent
-> no-op. Fourteen of the fifteen commands work; 77 tests cover them.
+> **Status: alpha (milestone 3).** All fifteen commands are implemented and
+> tested: config, ledger, registry, decision queue, host adapters, presets,
+> `doctor`, the assignment loop (`brief` → `report` → `accept`), `msg` and
+> `migrate`. 97 tests cover them. Alpha still means the config schema may
+> change before 1.0.
 
 ## Install
 
@@ -60,9 +60,14 @@ seatkit accept 7f1a2b              # runs the brief's own checks; exit 1 = rejec
 seatkit msg send "the loader is mine until Friday" --to eval --from train \
     --subject loader --kind handoff --ref 7f1a2b
 seatkit msg log --seat train       # everything this seat sent and received
+
+# 7. adopting seatkit on a project that already has a Markdown ledger
+seatkit migrate --markdown ledger.md --registry registry.json --seat train
+#   dry run: counts lines, shows entries, prints [seats.*] blocks to paste
+seatkit migrate --markdown ledger.md --seat train --write
 ```
 
-## The seven ideas
+## The eight ideas
 
 **Seats, not sessions.** A seat is a declared role with a scope, a host and a
 reference the host can address. Declarations live in `.seatkit/seatkit.toml`,
@@ -108,6 +113,15 @@ either way. Ordering across the two files comes from a store-wide counter,
 because a one-second timestamp cannot order two messages sent in the same
 second.
 
+**An import accounts for every line.** `seatkit migrate` reads a hand-kept
+Markdown ledger — dates in headings, times and kinds in line prefixes,
+indented detail under a bullet — and reports how many source lines became how
+many entries, with the remainder attached to the entry above. Lines whose date
+cannot be found are imported and flagged `ts_estimated` rather than dropped,
+every entry keeps a `file:line` pointer home, and a dry run is the default.
+The registry side *prints* `[seats.*]` blocks for you to paste: it never edits
+your config, because that file is your declaration.
+
 **Hosts declare what they can do.** Some hosts accept injected content and can
 be woken from outside; some can only be read when the seat itself asks.
 `seatkit ring` delivers on the first kind and, on the second, writes the
@@ -141,7 +155,7 @@ the coordination with it.
 | `report` | ✅ | seat deliverable, refused if a required field is missing |
 | `accept` | ✅ | run the brief's declared checks, record pass/reject |
 | `msg` | ✅ | `send` / `inbox` / `log`; one envelope, stored at both ends |
-| `migrate` | ⏳ | one-off import of an existing Markdown ledger |
+| `migrate` | ✅ | import a Markdown ledger and registry; dry run by default |
 
 ## Presets
 

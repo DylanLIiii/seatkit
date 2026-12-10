@@ -168,11 +168,30 @@ of a tool's own background process is silence.
 
 ### Fifteen top-level commands, and a visible edge
 
-Command count is a budget too: fourteen implemented, one declared
-(`migrate`). The one that is not implemented yet is
-declared, documented as ⏳, and exit 2 with a message naming what is missing —
-rather than being absent (so a script "works" by doing nothing) or stubbed to
-return success.
+Command count is a budget: fifteen, all implemented as of milestone 3. While
+one was not, it stayed declared, documented as ⏳, and exited 2 with a message
+naming what was missing — rather than being absent (so a script "works" by
+doing nothing) or stubbed to return success. The convention stays for the next
+thing that lands half-built; a test asserts the ⏳ list is empty so the README
+cannot quietly lie about it.
+
+### An import that cannot quietly drop a line
+
+`migrate` reads files with no schema: a Markdown ledger keeps dates in
+headings, times and kinds in line prefixes, and detail indented under a
+bullet. Rather than pretend to understand such a file, the command accounts
+for it — every content line becomes an entry or is attached to the one above,
+and the run prints `N lines → M entries + K attached` with an explicit verdict.
+A line whose date cannot be found is imported with the import time and flagged
+`ts_estimated`; dropping it would be the one unrecoverable outcome. Each entry
+keeps a `file:line` ref, so an import can be audited against its source.
+
+Two deliberate refusals: a dry run is the default, because an import that half
+happened is worse than one that did not, and writing into a ledger that
+already has entries needs `--append`. And the registry importer *prints*
+`[seats.*]` blocks instead of editing `seatkit.toml` — the config is the
+human's declaration, and a tool that rewrites it turns a review into a
+surprise.
 
 ## What is deliberately out of scope
 

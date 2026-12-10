@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from seatkit.cli import main
+from seatkit.cli import IMPLEMENTED, main
 
 
 def _brief_id(out: str) -> str:
@@ -36,10 +36,15 @@ def test_log_render_and_seat_list(tmp_path: Path, capsys):
     assert "coordinator" in out
 
 
-def test_unimplemented_commands_exit_two(tmp_path: Path, capsys):
-    for name in ("migrate",):
-        assert main([name]) == 2
-        assert "not implemented in this milestone" in capsys.readouterr().out
+def test_every_declared_command_is_implemented(capsys):
+    """The ⏳ convention is honest only while it is accurate: nothing is a stub now."""
+    from seatkit.cli import build_parser
+
+    actions = [a for a in build_parser()._actions if getattr(a, "choices", None)]
+    commands = sorted(set(actions[0].choices))
+    assert len(commands) == 15, commands
+    for name in commands:
+        assert name in IMPLEMENTED, name
 
 
 def test_doctor_json_reports_failure_exit_code(tmp_path: Path, capsys):

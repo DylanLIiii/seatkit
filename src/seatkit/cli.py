@@ -17,17 +17,14 @@ from . import assignments
 from . import decisions as decisions_mod
 from . import doctor as doctor_mod
 from . import hosts, inbox, initialise, ledger, presets, registry
+from . import migrate as migrate_mod
 from .assignments import AssignmentError
 from .config import KNOWN_KINDS, Config, ConfigError, load
 from .ledger import LedgerError
 
-NOT_YET = {
-    "migrate": "one-off import of an existing Markdown ledger",
-}
-
 IMPLEMENTED = (
     "init, doctor, seat, log, render, archive, decide, ring, digest, preset, "
-    "brief, report, accept, msg"
+    "brief, report, accept, msg, migrate"
 )
 
 
@@ -503,11 +500,64 @@ def cmd_msg(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_not_yet(args: argparse.Namespace) -> int:
-    what = NOT_YET[args.command]
-    _out(f"`seatkit {args.command}` is not implemented in this milestone: {what}.")
-    _out(f"Implemented so far: {IMPLEMENTED}.")
-    return 2
+def cmd_migrate(args: argparse.Namespace) -> int:
+    config = _load(args)
+    result = migrate_mod.run(
+        config,
+        markdown=[Path(p) for p in (args.markdown or [])],
+        registry=Path(args.registry) if args.registry else None,
+        seat=args.seat,
+        write_it=args.write,
+        append=args.append,
+        fallback_date=args.fallback_date,
+    )
+    if not args.markdown and not args.registry:
+        _out("nothing to import: pass --markdown <file> (repeatable) and/or --registry <file>")
+        return 2
+
+    if args.markdown:
+        _out(
+            f"{result.source_lines} content line(s) → {len(result.entries)} entr(y/ies)"
+            + (f", {result.attached} line(s) attached to the entry above" if result.attached else "")
+        )
+        _out(f"{result.skipped_headings} heading(s) skipped")
+        kinds: dict[str, int] = {}
+        seats: dict[str, int] = {}
+        for entry in result.entries:
+            kinds[entry.kind] = kinds.get(entry.kind, 0) + 1
+            seats[entry.seat or "(global)"] = seats.get(entry.seat or "(global)", 0) + 1
+        _out("by kind: " + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items())))
+        _out("by seat: " + ", ".join(f"{k} {v}" for k, v in sorted(seats.items())))
+        # The invariant this command exists to keep.
+        _out(
+            "every content line is accounted for"
+            if result.accounted
+            else f"MISMATCH: {result.source_lines} lines but {len(result.entries)} entries"
+        )
+    for warning in result.warnings:
+        _out(f"note: {warning}")
+    if result.seat_blocks:
+        _out()
+        _out(f"# {len(result.seat_blocks)} seat(s) found; paste into {config.path}:")
+        for block in result.seat_blocks:
+            _out()
+            _out(block)
+    if args.write:
+        _out()
+        if result.written:
+            _out("written: " + ", ".join(f"{k} {v}" for k, v in sorted(result.written.items())))
+            _out("the config block above is still yours to paste; migrate never edits the config")
+        else:
+            _out("nothing written")
+    elif result.entries:
+        _out()
+        _out("this was a dry run; re-run with --write to append these entries")
+        if args.sample:
+            _out()
+            for entry in result.entries[: args.sample]:
+                text = entry.text.replace("\n", " ⏎ ")
+                _out(f"  {entry.ts} [{entry.kind}] {entry.seat or '(global)'}: {text}")
+    return 0 if result.accounted or not args.markdown else 1
 
 
 # --- parser -----------------------------------------------------------------
@@ -700,10 +750,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_preset.add_argument("--file", default="instructions.md", choices=presets.FILES)
     p_preset.set_defaults(func=cmd_preset)
 
-    for name, what in NOT_YET.items():
-        stub = subparsers.add_parser(name, help=f"(not in this milestone) {what}")
-        stub.add_argument("rest", nargs="*")
-        stub.set_defaults(func=cmd_not_yet)
+    p_migrate = subparsers.add_parser(
+        "migrate", help="import an existing Markdown ledger and registry (dry run by default)"
+    )
+    p_migrate.add_argument("--markdown", action="append", help="repeatable: a Markdown ledger")
+    p_migrate.add_argument("--registry", help="a registry JSON file to turn into config blocks")
+    p_migrate.add_argument("--seat", help="attribute entries to this seat unless a heading says otherwise")
+    p_migrate.add_argument("--write", action="store_true", help="actually append the entries")
+    p_migrate.add_argument(
+        "--append", action="store_true", help="allow writing into a ledger that already has entries"
+    )
+    p_migrate.add_argument(
+        "--fallback-date",
+        help="timestamp for entries with no discoverable date (default: the import time)",
+    )
+    p_migrate.add_argument("--sample", type=int, default=5, help="entries to show in a dry run")
+    p_migrate.set_defaults(func=cmd_migrate)
 
     return parser
 
@@ -717,6 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         ConfigError,
         LedgerError,
         AssignmentError,
+        migrate_mod.MigrateError,
         initialise.InitError,
         presets.PresetError,
     ) as exc:
