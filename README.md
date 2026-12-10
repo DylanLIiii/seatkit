@@ -80,9 +80,10 @@ be woken from outside; some can only be read when the seat itself asks.
 `seatkit ring` delivers on the first kind and, on the second, writes the
 message into the seat's inbox, prints the command the seat should run
 (`seatkit digest`) and exits 3 — "left, not delivered", distinct from an error. seatkit hardcodes no
-third-party command surface: `command` and `smoke` come from config, and
-`doctor` runs the smoke check so a host CLI that changed under you surfaces as
-a failure instead of silence.
+third-party command surface: `command`, `message_via` and `smoke` come from
+config, and `doctor` runs the smoke check so a host CLI that changed under you
+surfaces as a failure instead of silence. Verified recipes for agent terminals
+and for a chat platform are in [docs/hosts.md](docs/hosts.md).
 
 And one non-feature: **seatkit never leaves a resident process behind.**
 Anything periodic is an idempotent command (`doctor`, `digest`) that the

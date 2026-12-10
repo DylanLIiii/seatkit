@@ -57,11 +57,17 @@ class Monitor:
     mode: str = "host-pull"
 
 
+MESSAGE_VIA = ("arg", "stdin")
+
+
 @dataclass(frozen=True)
 class Host:
     name: str
     kind: str = "local"
     command: str | None = None
+    # How the message reaches the command: appended as an argument, or piped in.
+    # Some CLIs only read a message body from stdin.
+    message_via: str = "arg"
     can_inject: bool = False
     can_wake: bool = False
     smoke: str | None = None
@@ -170,6 +176,7 @@ def load(path: Path | None = None) -> Config:
             name=host_name,
             kind=str(table.get("kind", host_name)),
             command=table.get("command"),
+            message_via=str(table.get("message_via", "arg")),
             can_inject=bool(table.get("can_inject", False)),
             can_wake=bool(table.get("can_wake", False)),
             smoke=table.get("smoke"),
@@ -289,6 +296,18 @@ def validate(config: Config) -> list[str]:
             f"[monitor].mode must be 'host-pull' or 'off', got {config.monitor.mode!r}; "
             "seatkit never runs a resident process"
         )
+
+    for host in config.hosts.values():
+        if host.message_via not in MESSAGE_VIA:
+            problems.append(
+                f"[hosts.{host.name}].message_via must be one of {MESSAGE_VIA}, "
+                f"got {host.message_via!r}"
+            )
+        if host.can_wake and not host.command:
+            problems.append(
+                f"[hosts.{host.name}] says can_wake but declares no command, so ring "
+                "has nothing to call"
+            )
 
     if config.default_host not in config.hosts and config.default_host != "local":
         problems.append(f"[hosts].default is {config.default_host!r} but no such host is declared")

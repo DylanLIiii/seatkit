@@ -199,12 +199,15 @@ def cmd_ring(args: argparse.Namespace) -> int:
     if result.delivered:
         _out(result.detail)
         return 0
-    # Not delivered is the common case, not a failure: write the message where
-    # the seat will find it and say how to collect it. Exit 3 marks "left, not
-    # delivered" so a caller can tell it from a real error.
+    # Either way the message is saved, so nothing is lost. The exit code says
+    # which happened: 3 = this host cannot be woken, which is normal; 4 = the
+    # host was asked and refused or broke, which someone has to fix.
     record = inbox.leave(config, seat.id, args.message)
     _out(f"{result.detail}; left as {record['id']} in the inbox for {seat.id}")
     _out(f"the seat collects it with: seatkit digest --seat {seat.id}")
+    if result.error:
+        _out(f"note: the host reported a problem — check [hosts.{seat.host}] and the seat's ref")
+        return 4
     return 3
 
 
@@ -337,7 +340,10 @@ def build_parser() -> argparse.ArgumentParser:
     d_list.add_argument("--json", action="store_true")
     p_decide.set_defaults(func=cmd_decide)
 
-    p_ring = subparsers.add_parser("ring", help="wake a seat, or leave it a pull command")
+    p_ring = subparsers.add_parser(
+        "ring",
+        help="wake a seat, or leave the message in its inbox (exit 3 by design, 4 on host error)",
+    )
     p_ring.add_argument("--seat", required=True)
     p_ring.add_argument("--message", required=True)
     p_ring.set_defaults(func=cmd_ring)

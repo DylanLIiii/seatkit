@@ -98,8 +98,10 @@ failure. A pull-only host is not a degraded host; it is the common case, and
 treating it as the fallback shape is what keeps the tool honest on hosts that
 cannot be pushed to.
 
-`command` and `smoke` are config, not code. Third-party CLIs change; `doctor`
-runs the smoke command so that shows up as a failing check.
+`command`, `message_via` and `smoke` are config, not code. Third-party CLIs
+change; `doctor` runs the smoke command so that shows up as a failing check.
+Some CLIs take a message body only on stdin, which is what `message_via`
+exists for. Verified recipes: [hosts.md](hosts.md).
 
 ### No resident process
 

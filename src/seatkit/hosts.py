@@ -32,6 +32,11 @@ class RingResult:
     delivered: bool
     detail: str
     pull_command: str | None = None
+    # True when the host was asked and refused or broke, as opposed to a host
+    # that cannot be woken by design. The caller still saves the message, but
+    # these two must not look alike: one is a config or infrastructure fault to
+    # fix, the other is normal operation.
+    error: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +115,10 @@ class CommandHost:
             )
         return SmokeResult(ok=True, detail=f"{self._host.smoke} ok")
 
+    def argv_for(self, ref: str) -> list[str]:
+        """The command ring would run. Exposed so it can be asserted in tests."""
+        return [*shlex.split(self._host.command or ""), ref]
+
     def ring(self, ref: str | None, message: str) -> RingResult:
         if not (self._host.can_wake and self._host.command and ref):
             return RingResult(
@@ -117,15 +126,26 @@ class CommandHost:
                 detail=f"host {self.name!r} cannot be woken from outside",
                 pull_command=f"seatkit digest --seat <seat>  # on {self.name}",
             )
-        argv = [*shlex.split(self._host.command), ref, message]
+        argv = self.argv_for(ref)
+        stdin = None
+        if self._host.message_via == "stdin":
+            stdin = message
+        else:
+            argv.append(message)
         try:
-            done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+            done = subprocess.run(
+                argv, input=stdin, capture_output=True, text=True, timeout=30, check=False
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return RingResult(delivered=False, detail=f"{self.name} ring failed: {exc}")
+            return RingResult(
+                delivered=False, detail=f"{self.name} ring failed: {exc}", error=True
+            )
         if done.returncode != 0:
+            complaint = (done.stderr or done.stdout or "").strip()[:200] or "no output"
             return RingResult(
                 delivered=False,
-                detail=f"{self.name} ring exited {done.returncode}: {(done.stderr or '').strip()[:200]}",
+                detail=f"{self.name} ring exited {done.returncode}: {complaint}",
+                error=True,
             )
         return RingResult(delivered=True, detail=f"delivered to {ref} on {self.name}")
 
