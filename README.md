@@ -11,11 +11,11 @@ scripts" and the project has a dozen; the prose assumes every host can be woken
 from outside, and half of them cannot. seatkit takes the parts that must hold
 and makes them the only way to write.
 
-> **Status: alpha (milestone 1).** The config, ledger, registry, decision
-> queue, host adapters, presets and `doctor` work and are tested. `brief`,
-> `report`, `accept`, `msg` and `migrate` are declared but exit 2 with a
-> message — they are the next milestone, not silent no-ops. Ten of the fifteen
-> commands work; 36 tests cover them.
+> **Status: alpha (milestone 2).** The config, ledger, registry, decision
+> queue, host adapters, presets, `doctor` and the assignment loop
+> (`brief` → `report` → `accept`) work and are tested. `msg` and `migrate` are
+> declared but exit 2 with a message — they are the next milestone, not silent
+> no-ops. Thirteen of the fifteen commands work; 68 tests cover them.
 
 ## Install
 
@@ -48,9 +48,16 @@ seatkit render --seat train          # Markdown view, safe to delete
 seatkit ring --seat train --message "look at run 7"
 seatkit digest --seat train          # inbox + open decisions + recent entries
 seatkit digest --seat train --ack    # ...and mark the inbox read
+
+# 5. hand work out, and take it back
+seatkit brief new "Tune the sampler" --seat train \
+    --check "tests=pytest -q" --check "lint=ruff check" --due 2026-12-12
+#   prints the seat's copy: required fields, the checks, the exact report command
+seatkit report 7f1a2b --field hypothesis=… --field setup=…   # refused if one is missing
+seatkit accept 7f1a2b              # runs the brief's own checks; exit 1 = rejected
 ```
 
-## The five ideas
+## The six ideas
 
 **Seats, not sessions.** A seat is a declared role with a scope, a host and a
 reference the host can address. Declarations live in `.seatkit/seatkit.toml`,
@@ -74,6 +81,18 @@ deadline passes, `doctor` reports it and nothing else happens. Auto-executing
 the default (`on_timeout = "execute_default"`) is **reserved and not
 implemented**: `doctor` rejects the value rather than accept a setting that
 looks automatic while nothing acts on it.
+
+**The bar is set before the work, by the same command that hands it out.**
+`seatkit brief new` records the fields the report must contain and the shell
+commands that will decide acceptance, and prints the seat's copy of both.
+`seatkit report` refuses a delivery that is missing a required field, and
+writes it to the path the brief declared — not one the seat picks — rotating
+any previous attempt to `<name>.v1.md` so a rejection does not erase its
+evidence. `seatkit accept` runs the brief's own checks and exits 1 if any
+fails. Accepting anyway needs `--force --reason`, and the override is recorded
+with the failure it overrode. The brief snapshots its required fields and
+checks, so editing the config afterwards cannot move the bar for work already
+handed out.
 
 **Hosts declare what they can do.** Some hosts accept injected content and can
 be woken from outside; some can only be read when the seat itself asks.
@@ -104,9 +123,9 @@ the coordination with it.
 | `ring` | ✅ | wake a seat, or leave it a pull command |
 | `digest` | ✅ | a seat's inbox, open decisions and recent entries (`--ack` to mark read) |
 | `preset` | ✅ | show the shipped setup presets |
-| `brief` | ⏳ | assignment with a mandatory report path and accept check |
-| `report` | ⏳ | seat deliverable, checked against the brief's fields |
-| `accept` | ⏳ | run the brief's declared checks, record pass/reject |
+| `brief` | ✅ | `new` / `list` / `show` / `cancel`; mandatory report path and checks |
+| `report` | ✅ | seat deliverable, refused if a required field is missing |
+| `accept` | ✅ | run the brief's declared checks, record pass/reject |
 | `msg` | ⏳ | enveloped messages between seats |
 | `migrate` | ⏳ | one-off import of an existing Markdown ledger |
 

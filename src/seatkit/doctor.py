@@ -8,8 +8,10 @@ leaves a resident process behind.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from . import assignments
 from . import decisions as decisions_mod
 from . import hosts, ledger, presets, registry
 from .config import Config, validate
@@ -107,6 +109,33 @@ def run(config: Config, *, skip_smoke: bool = False) -> Report:
             else ""
         ),
         hint="seatkit decide list --expired" if expired else None,
+    )
+
+    # Two writes make an assignment move: the brief's status and the report
+    # file (or the acceptance record). Neither order is atomic, so look for the
+    # states a crash between them would leave rather than assuming they agree.
+    briefs = assignments.listing(config)
+    stranded: list[str] = []
+    orphan_reports: list[str] = []
+    undecided: list[str] = []
+    decided_ids = {record.get("brief") for record in assignments.acceptances(config)}
+    for brief in briefs:
+        status = brief.get("status")
+        exists = Path(brief.get("report_path", "")).is_file()
+        if status in (assignments.OPEN, assignments.CANCELLED) and exists:
+            orphan_reports.append(f"{brief['id']} ({status}, report on disk)")
+        if status == assignments.REPORTED and not exists:
+            stranded.append(f"{brief['id']} (reported, report missing)")
+        if status in (assignments.ACCEPTED, assignments.REJECTED) and brief["id"] not in decided_ids:
+            undecided.append(f"{brief['id']} ({status}, no acceptance record)")
+    trouble = orphan_reports + stranded + undecided
+    open_briefs = [b for b in briefs if b.get("status") in (assignments.OPEN, assignments.REPORTED)]
+    report.add(
+        "assignments",
+        not trouble,
+        f"{len(briefs)} brief{'s' if len(briefs) != 1 else ''}, {len(open_briefs)} still open"
+        + ("; " + ", ".join(trouble) if trouble else ""),
+        hint="seatkit brief show <id> — a half-written move needs a human" if trouble else None,
     )
 
     for host_name in sorted(config.hosts):

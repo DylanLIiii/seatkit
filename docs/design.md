@@ -103,6 +103,47 @@ change; `doctor` runs the smoke command so that shows up as a failing check.
 Some CLIs take a message body only on stdin, which is what `message_via`
 exists for. Verified recipes: [hosts.md](hosts.md).
 
+### The bar is set before the work
+
+An assignment is a record, not a conversation. `brief new` writes the required
+report fields and the acceptance commands into the brief itself, and
+`accept` runs those commands rather than asking whoever is reviewing to
+remember what was agreed. Three consequences are deliberate:
+
+* **The brief snapshots the bar.** `required` and `checks` are copied into the
+  record at creation. Editing `[report].required` afterwards changes the next
+  brief, never one already handed out. Without this, a config edit silently
+  re-judges work in flight.
+* **Acceptance checks are shell commands, executed.** They run in the project
+  root, with a per-brief timeout, and their output is captured and truncated
+  into the acceptance record. A brief is therefore as trusted as the config it
+  came from; this is the same trust model as a host's `command` and `smoke`.
+* **A forced acceptance records what it overrode.** `--force` demands
+  `--reason`, and the failing check stays in the acceptance log with its exit
+  code. An override that erases its own cause is worse than no record.
+
+The report lands at the path the brief declared, which is what makes "where is
+the report for X" answerable a year later. A re-delivery after a rejection
+rotates the previous file to `<name>.v1.md` rather than overwriting it: the
+rejected attempt is evidence about the loop, not litter.
+
+### Two writes, and the state a crash leaves
+
+A status change is one write (the brief) and the thing that justifies it is
+another (the report file, or the acceptance record). Nothing makes the pair
+atomic. The status flip happens inside the locked read-modify-write with a
+state check, so two seats cannot both win a transition — and the order is
+chosen so that an interruption leaves a state `doctor` can name:
+
+| Interrupted after | State on disk | `doctor` says |
+| --- | --- | --- |
+| writing the report | brief still `open`, report on disk | unregistered delivery |
+| flipping to `reported` | `reported`, report missing | stranded brief |
+| writing the acceptance | decided status, no acceptance record | decision without evidence |
+
+The alternative — flipping status first — would leave a brief claiming a report
+that was never written, which looks exactly like a healthy brief.
+
 ### No resident process
 
 `doctor` and `digest` are idempotent commands that print and exit. Whatever
@@ -113,8 +154,8 @@ of a tool's own background process is silence.
 
 ### Fifteen top-level commands, and a visible edge
 
-Command count is a budget too: ten implemented, five declared. The ones that
-are not implemented yet are
+Command count is a budget too: thirteen implemented, two declared (`msg`,
+`migrate`). The ones that are not implemented yet are
 declared, documented as ⏳, and exit 2 with a message naming what is missing —
 rather than being absent (so a script "works" by doing nothing) or stubbed to
 return success.

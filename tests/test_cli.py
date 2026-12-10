@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from seatkit.cli import main
+
+
+def _brief_id(out: str) -> str:
+    """Pull the id out of the handout, rather than trusting a word position."""
+    match = re.search(r"^Brief ([0-9a-f]+) for ", out, re.M)
+    assert match, out
+    return match.group(1)
 
 
 def test_init_then_doctor_is_clean(tmp_path: Path, capsys):
@@ -29,7 +37,7 @@ def test_log_render_and_seat_list(tmp_path: Path, capsys):
 
 
 def test_unimplemented_commands_exit_two(tmp_path: Path, capsys):
-    for name in ("brief", "report", "accept", "msg", "migrate"):
+    for name in ("msg", "migrate"):
         assert main([name]) == 2
         assert "not implemented in this milestone" in capsys.readouterr().out
 
@@ -62,3 +70,67 @@ def test_preset_listing_and_body(capsys):
 def test_missing_config_fails_with_message(tmp_path: Path, capsys):
     assert main(["--config", str(tmp_path / "nope.toml"), "doctor"]) == 1
     assert "cannot read" in capsys.readouterr().err
+
+
+def _project_with_seat(tmp_path: Path) -> str:
+    root = tmp_path / "proj"
+    root.mkdir()
+    main(["init", "--root", str(root), "--store", str(tmp_path / "store")])
+    config_path = root / ".seatkit" / "seatkit.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8") + '\n[seats.alpha]\nhost = "local"\n',
+        encoding="utf-8",
+    )
+    return str(config_path)
+
+
+def test_the_whole_loop_from_the_command_line(tmp_path: Path, capsys):
+    config = _project_with_seat(tmp_path)
+    assert (
+        main(
+            [
+                "--config", config, "brief", "new", "Tune the sampler",
+                "--seat", "alpha", "--check", "ok=true",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    brief_id = _brief_id(out)
+    assert "seatkit report" in out and "inbox" in out
+
+    # A partial delivery is refused and the exit code says so.
+    assert main(["--config", config, "report", brief_id, "--field", "hypothesis=only one"]) == 1
+    capsys.readouterr()
+
+    fields: list[str] = []
+    for name in ("hypothesis", "setup", "baseline", "result", "decision"):
+        fields += ["--field", f"{name}=filled in"]
+    assert main(["--config", config, "report", brief_id, *fields]) == 0
+    assert main(["--config", config, "accept", brief_id]) == 0
+    assert "accepted" in capsys.readouterr().out
+
+    assert main(["--config", config, "render"]) == 0
+    assert main(["--config", config, "doctor"]) == 0
+    assert "all checks passed" in capsys.readouterr().out
+
+
+def test_a_rejected_brief_exits_one_and_names_the_failing_check(tmp_path: Path, capsys):
+    config = _project_with_seat(tmp_path)
+    main(["--config", config, "brief", "new", "Flaky", "--seat", "alpha", "--check", "no=exit 3"])
+    brief_id = _brief_id(capsys.readouterr().out)
+    fields: list[str] = []
+    for name in ("hypothesis", "setup", "baseline", "result", "decision"):
+        fields += ["--field", f"{name}=filled in"]
+    main(["--config", config, "report", brief_id, *fields])
+    capsys.readouterr()
+    assert main(["--config", config, "accept", brief_id]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL no" in out and "exit 3" in out and "REJECTED" in out
+
+
+def test_report_without_file_or_field_says_what_is_needed(tmp_path: Path, capsys):
+    config = _project_with_seat(tmp_path)
+    main(["--config", config, "brief", "new", "Thing", "--seat", "alpha"])
+    brief_id = _brief_id(capsys.readouterr().out)
+    assert main(["--config", config, "report", brief_id]) == 1

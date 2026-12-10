@@ -13,19 +13,23 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from . import assignments
 from . import decisions as decisions_mod
 from . import doctor as doctor_mod
 from . import hosts, inbox, initialise, ledger, presets, registry
+from .assignments import AssignmentError
 from .config import KNOWN_KINDS, Config, ConfigError, load
 from .ledger import LedgerError
 
 NOT_YET = {
-    "brief": "assignment briefs with a mandatory report path",
-    "report": "seat deliverables checked against the brief's required fields",
-    "accept": "acceptance against the brief's declared checks",
     "msg": "enveloped messages between seats",
     "migrate": "one-off import of an existing Markdown ledger",
 }
+
+IMPLEMENTED = (
+    "init, doctor, seat, log, render, archive, decide, ring, digest, preset, "
+    "brief, report, accept"
+)
 
 
 def _out(text: str = "") -> None:
@@ -258,10 +262,186 @@ def cmd_preset(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_brief(args: argparse.Namespace) -> int:
+    config = _load(args)
+    if args.brief_command == "list":
+        rows = assignments.listing(config, seat=args.seat, status=args.status)
+        if args.json:
+            _out(json.dumps(rows, ensure_ascii=False, indent=2))
+            return 0
+        if not rows:
+            _out("no briefs yet; hand work out with `seatkit brief new`")
+            return 0
+        for row in rows:
+            due = f" due {row['due']}" if row.get("due") else ""
+            _out(f"{row['id']}  {row.get('status','?'):<9} {row.get('seat','?'):<10} {row.get('title','')}{due}")
+        return 0
+
+    if args.brief_command == "show":
+        brief = assignments.show(config, args.id)
+        if args.json:
+            _out(json.dumps(brief, ensure_ascii=False, indent=2))
+            return 0
+        if args.handout:
+            _out(assignments.handout(config, brief))
+            return 0
+        _out(f"brief    {brief['id']} [{brief.get('status')}]")
+        _out(f"seat     {brief.get('seat')}")
+        _out(f"title    {brief.get('title')}")
+        if brief.get("due"):
+            _out(f"due      {brief['due']}")
+        _out(f"report   {brief.get('report_path')}")
+        _out(f"required {', '.join(brief.get('required', ())) or '(none)'}")
+        for check in brief.get("checks", ()):
+            _out(f"check    {check['name']}: {check['command']}")
+        if brief.get("body"):
+            _out()
+            _out(brief["body"])
+        for record in assignments.acceptances(config, brief["id"]):
+            verdict = "accepted" if record.get("ok") else "rejected"
+            forced = " (forced)" if record.get("forced") else ""
+            _out(f"decided  {record.get('ts')} {verdict}{forced} {record.get('reason') or ''}".rstrip())
+        return 0
+
+    if args.brief_command == "cancel":
+        record = assignments.cancel(config, args.id, args.reason)
+        ledger.append(
+            config,
+            kind="brief",
+            text=f"brief {record['id']} cancelled: {args.reason}",
+            seat=record.get("seat"),
+            refs=[record["id"]],
+        )
+        _out(f"brief {record['id']} cancelled")
+        return 0
+
+    # new
+    checks = [assignments.parse_check(raw) for raw in (args.check or [])]
+    brief = assignments.create(
+        config,
+        seat=args.seat,
+        title=args.title,
+        body=args.body or "",
+        checks=checks,
+        required=args.required,
+        due=args.due,
+        slug=args.slug,
+        check_timeout=args.check_timeout,
+        created_by=args.by,
+    )
+    result = ledger.append(
+        config,
+        kind="brief",
+        # A pointer, not the body: the ledger has a byte budget and the brief
+        # itself is already stored in full.
+        text=f"brief {brief['id']} → {brief['seat']}: {brief['title']}",
+        seat=brief["seat"],
+        refs=[brief["id"], brief["report_path"]],
+    )
+    notice = f"Brief {brief['id']}: {brief['title']} — run `seatkit brief show {brief['id']} --handout`"
+    record = inbox.leave(config, brief["seat"], notice, sender=args.by)
+    _out(assignments.handout(config, brief))
+    _out()
+    _out(f"left in {brief['seat']}'s inbox as {record['id']}")
+    for warning in result.warnings:
+        _out(f"note: {warning}")
+    if args.ring:
+        seat = config.seat(brief["seat"])
+        adapter = hosts.adapter(config, seat.host)
+        ring = adapter.ring(seat.ref, notice)
+        if ring.delivered:
+            _out(f"rang {brief['seat']}: {ring.detail}")
+            return 0
+        _out(f"could not wake {brief['seat']}: {ring.detail}")
+        _out(f"the seat collects it with: seatkit digest --seat {brief['seat']}")
+        return 4 if ring.error else 3
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    config = _load(args)
+    brief = assignments.show(config, args.id)
+    if args.file:
+        text = Path(args.file).read_text(encoding="utf-8")
+    else:
+        fields: dict[str, str] = {}
+        for raw in args.field or []:
+            name, sep, value = raw.partition("=")
+            if not sep or not name.strip():
+                raise AssignmentError(
+                    f"field {raw!r} is not in `name=value` form, e.g. --field scope='the data loader'"
+                )
+            fields[name.strip()] = value
+        if not fields:
+            raise AssignmentError(
+                "nothing to report: pass --file <report.md>, or one --field per required field "
+                f"({', '.join(brief.get('required', ())) or 'none declared'})"
+            )
+        text = assignments.compose(brief.get("required", ()), fields, title=brief.get("title"))
+
+    delivery = assignments.deliver(config, args.id, text, seat=args.seat)
+    result = ledger.append(
+        config,
+        kind="report",
+        text=f"report for brief {delivery.brief['id']} ({delivery.brief['title']})",
+        seat=delivery.brief["seat"],
+        refs=[delivery.brief["id"], str(delivery.path)],
+    )
+    _out(f"report written to {delivery.path}")
+    if delivery.rotated_to:
+        _out(f"the previous one was kept as {delivery.rotated_to.name}")
+    _out(f"attempt {delivery.brief.get('attempts')}; brief {delivery.brief['id']} is now reported")
+    _out(f"the coordinator accepts it with: seatkit accept {delivery.brief['id']}")
+    for warning in result.warnings:
+        _out(f"note: {warning}")
+    return 0
+
+
+def cmd_accept(args: argparse.Namespace) -> int:
+    config = _load(args)
+    outcome = assignments.accept(
+        config,
+        args.id,
+        force=args.force,
+        reason=args.reason,
+        skip_checks=args.skip_checks,
+    )
+    for check in outcome.checks:
+        mark = "ok  " if check.ok else "FAIL"
+        where = "timed out" if check.timed_out else f"exit {check.exit_code}"
+        _out(f"{mark} {check.name}: {check.command} ({where})")
+        if not check.ok and check.output:
+            for line in check.output.splitlines()[-12:]:
+                _out(f"     | {line}")
+    if outcome.missing:
+        _out(f"FAIL required field(s) missing from the report: {', '.join(outcome.missing)}")
+    if args.skip_checks:
+        _out("note: --skip-checks was used, so no declared check was run")
+    _out()
+    if outcome.ok and outcome.forced:
+        _out(f"brief {args.id} ACCEPTED under --force: {outcome.reason}")
+        _out("the failure above is recorded in the acceptance log")
+    elif outcome.ok:
+        _out(f"brief {args.id} accepted")
+    else:
+        _out(f"brief {args.id} REJECTED; the seat can deliver again with `seatkit report {args.id} …`")
+    ledger.append(
+        config,
+        kind="accept",
+        text=(
+            f"brief {args.id} {'accepted' if outcome.ok else 'rejected'}"
+            + (f" (forced: {outcome.reason})" if outcome.forced else "")
+        ),
+        seat=outcome.brief.get("seat"),
+        refs=[args.id, outcome.record.get("id", "")],
+    )
+    return 0 if outcome.ok else 1
+
+
 def cmd_not_yet(args: argparse.Namespace) -> int:
     what = NOT_YET[args.command]
     _out(f"`seatkit {args.command}` is not implemented in this milestone: {what}.")
-    _out("Implemented so far: init, doctor, seat, log, render, archive, decide, ring, digest, preset.")
+    _out(f"Implemented so far: {IMPLEMENTED}.")
     return 2
 
 
@@ -358,6 +538,77 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_digest.set_defaults(func=cmd_digest)
 
+    p_brief = subparsers.add_parser(
+        "brief", help="hand work to a seat with a report path and acceptance checks"
+    )
+    brief_sub = p_brief.add_subparsers(dest="brief_command", required=True)
+    b_new = brief_sub.add_parser("new", help="write a brief and tell the seat")
+    b_new.add_argument("title")
+    b_new.add_argument("--seat", required=True)
+    b_new.add_argument("--body", help="what the work is, in full")
+    b_new.add_argument(
+        "--check",
+        action="append",
+        metavar="NAME=COMMAND",
+        help="repeatable; run by `seatkit accept` in the project root",
+    )
+    b_new.add_argument(
+        "--required",
+        nargs="*",
+        help="override the report fields this brief demands (default: report.required)",
+    )
+    b_new.add_argument("--due")
+    b_new.add_argument("--slug", help="override the slug used in the report filename")
+    b_new.add_argument(
+        "--check-timeout",
+        type=int,
+        default=assignments.DEFAULT_CHECK_TIMEOUT,
+        help=f"seconds per check (default {assignments.DEFAULT_CHECK_TIMEOUT})",
+    )
+    b_new.add_argument("--by", default="coordinator", help="who is handing this out")
+    b_new.add_argument(
+        "--ring", action="store_true", help="also wake the seat through its host"
+    )
+    b_list = brief_sub.add_parser("list")
+    b_list.add_argument("--seat")
+    b_list.add_argument("--status", choices=assignments.STATUSES)
+    b_list.add_argument("--json", action="store_true")
+    b_show = brief_sub.add_parser("show")
+    b_show.add_argument("id")
+    b_show.add_argument("--json", action="store_true")
+    b_show.add_argument("--handout", action="store_true", help="print only the seat's copy")
+    b_cancel = brief_sub.add_parser("cancel")
+    b_cancel.add_argument("id")
+    b_cancel.add_argument("--reason", required=True)
+    p_brief.set_defaults(func=cmd_brief)
+
+    p_report = subparsers.add_parser(
+        "report", help="deliver a brief; refused if a required field is missing"
+    )
+    p_report.add_argument("id")
+    p_report.add_argument("--file", help="a Markdown report with one `## <field>` per required field")
+    p_report.add_argument(
+        "--field",
+        action="append",
+        metavar="NAME=VALUE",
+        help="repeatable; composes a short report instead of writing a file",
+    )
+    p_report.add_argument("--seat", help="assert the brief belongs to this seat")
+    p_report.set_defaults(func=cmd_report)
+
+    p_accept = subparsers.add_parser(
+        "accept", help="run the brief's checks and record the verdict (exit 1 = rejected)"
+    )
+    p_accept.add_argument("id")
+    p_accept.add_argument("--force", action="store_true", help="accept in spite of a failure")
+    p_accept.add_argument("--reason", help="required with --force")
+    p_accept.add_argument(
+        "--skip-checks",
+        action="store_true",
+        help="do not run the declared checks (recorded in the acceptance log)",
+    )
+    p_accept.set_defaults(func=cmd_accept)
+
     p_preset = subparsers.add_parser("preset", help="show the shipped setup presets")
     p_preset.add_argument("name", nargs="?", choices=presets.AVAILABLE)
     p_preset.add_argument("--file", default="instructions.md", choices=presets.FILES)
@@ -376,7 +627,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (ConfigError, LedgerError, initialise.InitError, presets.PresetError) as exc:
+    except (
+        ConfigError,
+        LedgerError,
+        AssignmentError,
+        initialise.InitError,
+        presets.PresetError,
+    ) as exc:
+        print(f"seatkit: {exc}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as exc:
         print(f"seatkit: {exc}", file=sys.stderr)
         return 1
     except decisions_mod.DecisionError as exc:

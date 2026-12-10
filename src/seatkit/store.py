@@ -11,6 +11,7 @@ SUBDIRS = (
     "ledger/archive",
     "rendered",
     "decisions",
+    "assignments",
     "messages",
     "reports",
     "state",
@@ -52,3 +53,16 @@ def queue_path(config: Config) -> Path:
 
 def inbox_path(config: Config, seat: str) -> Path:
     return config.store / "messages" / seat / "inbox.jsonl"
+
+
+def outbox_path(config: Config, seat: str) -> Path:
+    """Sender-side copy, so `msg` is auditable from both ends."""
+    return config.store / "messages" / seat / "sent.jsonl"
+
+
+def assignments_path(config: Config) -> Path:
+    return config.store / "assignments" / "briefs.jsonl"
+
+
+def acceptances_path(config: Config) -> Path:
+    return config.store / "assignments" / "acceptances.jsonl"
