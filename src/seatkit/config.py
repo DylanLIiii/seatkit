@@ -490,6 +490,23 @@ def validate_blueprints(config: Config) -> list[str]:
                 "for keeping it current"
             )
 
+    # The index is the authoritative anchor for the pending roll-up, so one that
+    # does not name a page below the blueprint directory is a config error, not a
+    # quiet fall back to counting prose. This is lexical on purpose — the same
+    # rule has to hold for a hand-edited config, with or without the files on
+    # disk. `.` is the directory itself, `..` and `../x` are above it.
+    if blueprints.index:
+        normalised = os.path.normpath(blueprints.index.replace("\\", "/"))
+        if (
+            os.path.isabs(normalised)
+            or normalised in (".", "..")
+            or normalised.startswith("../")
+        ):
+            problems.append(
+                f"[blueprints].index must name a page below [blueprints].dir, but "
+                f"{blueprints.index!r} does not"
+            )
+
     for label, pattern in (
         ("states.verified", blueprints.states.verified),
         ("states.candidate", blueprints.states.candidate),

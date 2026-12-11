@@ -851,15 +851,45 @@ def test_an_existing_index_is_never_overwritten(project):
     assert any("already exists" in note for note in result.skipped)
 
 
-def test_an_index_that_is_a_directory_is_reported(project):
+def test_an_index_that_is_a_directory_is_refused_before_any_write(project):
+    """A directory can never become the page, so it is refused, not noted.
+
+    The earlier behaviour wrote the section and then reported the directory in
+    `skipped`, which left the project declaring an index that is not a page —
+    green in doctor, and silently costing the roll-up its anchor.
+    """
     from seatkit import blueprints as bp
 
     (project.root / "docs" / "blueprints" / "index.md").mkdir(parents=True)
-    result = bp.enable(load(project.path))
-    assert result.index_created is False
-    assert any("is a directory" in note for note in result.skipped)
-    # The rest of the run still happened.
-    assert result.section_written is True
+    before = project.path.read_text(encoding="utf-8")
+    charter = (project.path.parent / "charter.md").read_text(encoding="utf-8")
+    with pytest.raises(BlueprintError, match="is a directory"):
+        bp.enable(load(project.path))
+    # Nothing was written: not the section, not the prose.
+    assert project.path.read_text(encoding="utf-8") == before
+    assert (project.path.parent / "charter.md").read_text(encoding="utf-8") == charter
+    assert load(project.path).blueprints.declared is False
+
+
+@pytest.mark.parametrize(
+    "index",
+    [".", "..", "sub"],
+    ids=["the-directory-itself", "above-the-directory", "an-existing-subdirectory"],
+)
+def test_an_index_that_is_not_a_page_inside_the_directory_is_refused(project, index):
+    """`.` and `..` carry no slash, so the name check alone let them through.
+
+    `.` declared the directory as the page; `..` declared something outside it.
+    Both exited 0 and left doctor green.
+    """
+    from seatkit import blueprints as bp
+
+    (project.root / "docs" / "blueprints" / "sub").mkdir(parents=True)
+    before = project.path.read_text(encoding="utf-8")
+    with pytest.raises(BlueprintError, match="directly inside|is a directory"):
+        bp.enable(load(project.path), index=index)
+    assert project.path.read_text(encoding="utf-8") == before
+    assert load(project.path).blueprints.declared is False
 
 
 def test_the_stub_index_is_not_mistaken_for_a_pending_item(project):
@@ -874,3 +904,46 @@ def test_the_stub_index_is_not_mistaken_for_a_pending_item(project):
     config = load(project.path)
     # The index is not a declared blueprint, so it is not counted at all.
     assert bp.roll_up(config, bp.status(config)).count == 0
+
+
+def test_a_declared_directory_index_still_reports_rather_than_crashes(project):
+    """The write-phase note stays as the net for a config written by hand.
+
+    `enable` refuses a bad --index now, but a project can declare one directly.
+    Re-running the command must then say what it found instead of trying to
+    overwrite a directory.
+    """
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    (project.root / "docs" / "blueprints" / "index.md").unlink()
+    (project.root / "docs" / "blueprints" / "index.md").mkdir()
+    result = bp.enable(load(project.path))
+    assert result.index_created is False
+    assert any("is a directory" in note for note in result.skipped)
+
+
+@pytest.mark.parametrize("index", [".", "..", "../outside.md", "a/../..", "/etc/passwd"])
+def test_validate_rejects_an_index_that_is_not_below_the_directory(project, index):
+    """The same rule, for a config nobody ran `blueprint init` on.
+
+    This is lexical on purpose: it has to hold whether or not the files exist.
+    """
+    config_path = _write_project(project)
+    text = config_path.read_text(encoding="utf-8").replace(
+        'index = "index.html"', f'index = "{index}"'
+    )
+    config_path.write_text(text, encoding="utf-8")
+    problems = validate_blueprints(load(config_path))
+    assert any("must name a page below" in problem for problem in problems), problems
+
+
+def test_validate_still_allows_a_page_in_a_subdirectory(project):
+    """Narrow fix: only an escape is refused, not every path with a slash."""
+    config_path = _write_project(project)
+    text = config_path.read_text(encoding="utf-8").replace(
+        'index = "index.html"', 'index = "sub/index.html"'
+    )
+    config_path.write_text(text, encoding="utf-8")
+    problems = validate_blueprints(load(config_path))
+    assert not any("must name a page below" in problem for problem in problems), problems

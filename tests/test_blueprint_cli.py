@@ -332,3 +332,52 @@ def test_the_discipline_is_readable_through_the_cli(project, capsys):
     # The default output stays free of it: that is the promise of opting in.
     assert main(["--config", str(project.path), "preset", "research"]) == 0
     assert "blueprint" not in capsys.readouterr().out.lower()
+
+
+@pytest.mark.parametrize("bad", [".", "..", "sub"])
+def test_blueprint_init_refuses_an_index_that_is_not_a_page(project, capsys, bad):
+    """Through `main()` with real argv.
+
+    `--index .` and `--index ..` used to exit 0: they carry no slash, so the
+    name check passed, and the directory check only ran after the config had
+    been written. `blueprint list` then offered a directory as "the one page to
+    read" and doctor stayed green.
+    """
+    (project.root / "docs" / "blueprints" / "sub").mkdir(parents=True)
+    before = project.path.read_text(encoding="utf-8")
+    assert main(["--config", str(project.path), "blueprint", "init", "--index", bad]) == 1
+    out = capsys.readouterr()
+    assert "--index" in (out.out + out.err)
+    assert project.path.read_text(encoding="utf-8") == before
+    assert load(project.path).blueprints.declared is False
+
+
+def test_doctor_checks_the_index_before_any_file_is_declared(project, capsys):
+    """The state `blueprint init` leaves: a declared index, no files yet.
+
+    doctor used to stop at "none declared" and never look at the index, so the
+    one state the command itself produces was the one it did not check.
+    """
+    from test_blueprints import _write_project
+
+    config_path = _write_project(project, files="")
+    (project.root / "docs" / "blueprints" / "index.html").unlink()
+    assert main(["--config", str(config_path), "doctor", "--skip-smoke"]) == 0
+    out = capsys.readouterr().out
+    assert "blueprint:index" in out
+    assert "does not exist" in out
+    assert "1 warning" in out
+
+
+def test_doctor_fails_when_the_declared_index_is_a_directory(project, capsys):
+    """A missing page is a warning; a directory can never become one."""
+    from test_blueprints import _write_project
+
+    config_path = _write_project(project, files="")
+    index = project.root / "docs" / "blueprints" / "index.html"
+    index.unlink()
+    index.mkdir()
+    assert main(["--config", str(config_path), "doctor", "--skip-smoke"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL blueprint:index" in out
+    assert "is a directory" in out

@@ -697,6 +697,24 @@ def enable(
                 f"--dir must stay inside the project at {config.root}: {directory!r} "
                 f"resolves to {resolved}"
             )
+        # `.` and `..` carry no slash, so the name check above lets them through,
+        # and neither names a page: `.` is the directory itself, `..` is above
+        # it. Accepting them cost nothing loudly and everything quietly — the
+        # index is the authoritative anchor for the pending count, so a declared
+        # index that is not a page silently demotes the roll-up to prose
+        # matching. Resolve the pair and insist on a page directly inside.
+        index_path = (resolved / index).resolve()
+        if index_path.parent != resolved:
+            raise BlueprintError(
+                f"--index must name a page directly inside {directory!r}, but {index!r} "
+                f"resolves to {index_path}"
+            )
+        if index_path.exists() and not index_path.is_file():
+            kind = "a directory" if index_path.is_dir() else "not a regular file"
+            raise BlueprintError(
+                f"--index {index!r} is {kind} at {index_path}, so it cannot be the one "
+                f"page a human reads"
+            )
         section = _render_section(directory, index, config.blueprints.triggers)
         candidate = existing.rstrip("\n") + "\n" + section
         try:
