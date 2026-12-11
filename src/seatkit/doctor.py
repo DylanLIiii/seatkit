@@ -11,10 +11,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import assignments
+from . import assignments, blueprints
 from . import decisions as decisions_mod
 from . import hosts, ledger, presets, registry
 from .config import Config, validate
+
+
+ERROR = "error"
+WARN = "warn"
 
 
 @dataclass
@@ -23,9 +27,26 @@ class Check:
     ok: bool
     detail: str
     hint: str | None = None
+    # A warning is visible but does not fail the run. Three of the blueprint
+    # disciplines are conventions a project may reasonably be partway through
+    # adopting; turning those red would train people to ignore a red doctor.
+    severity: str = ERROR
+
+    @property
+    def failed(self) -> bool:
+        return not self.ok and self.severity == ERROR
+
+    @property
+    def warned(self) -> bool:
+        return not self.ok and self.severity == WARN
 
     def as_dict(self) -> dict[str, Any]:
-        out = {"name": self.name, "ok": self.ok, "detail": self.detail}
+        out = {
+            "name": self.name,
+            "ok": self.ok,
+            "detail": self.detail,
+            "severity": self.severity,
+        }
         if self.hint:
             out["hint"] = self.hint
         return out
@@ -37,13 +58,31 @@ class Report:
 
     @property
     def ok(self) -> bool:
-        return all(check.ok for check in self.checks)
+        """True when nothing failed. Warnings do not change the exit code."""
+        return not any(check.failed for check in self.checks)
 
-    def add(self, name: str, ok: bool, detail: str, hint: str | None = None) -> None:
-        self.checks.append(Check(name=name, ok=ok, detail=detail, hint=hint))
+    @property
+    def warnings(self) -> list[Check]:
+        return [check for check in self.checks if check.warned]
+
+    def add(
+        self,
+        name: str,
+        ok: bool,
+        detail: str,
+        hint: str | None = None,
+        severity: str = ERROR,
+    ) -> None:
+        self.checks.append(
+            Check(name=name, ok=ok, detail=detail, hint=hint, severity=severity)
+        )
 
     def as_dict(self) -> dict[str, Any]:
-        return {"ok": self.ok, "checks": [c.as_dict() for c in self.checks]}
+        return {
+            "ok": self.ok,
+            "warnings": len(self.warnings),
+            "checks": [c.as_dict() for c in self.checks],
+        }
 
 
 def run(config: Config, *, skip_smoke: bool = False) -> Report:
@@ -138,6 +177,8 @@ def run(config: Config, *, skip_smoke: bool = False) -> Report:
         hint="seatkit brief show <id> — a half-written move needs a human" if trouble else None,
     )
 
+    _blueprint_checks(config, report)
+
     for host_name in sorted(config.hosts):
         adapter = hosts.adapter(config, host_name)
         caps = adapter.capabilities()
@@ -157,3 +198,182 @@ def run(config: Config, *, skip_smoke: bool = False) -> Report:
         )
 
     return report
+
+
+def _blueprint_checks(config: Config, report: Report) -> None:
+    """The evergreen-blueprint checks.
+
+    Silent unless the project declares [blueprints]: with no section there is
+    no layout to assume, and a project that does not use blueprints should see
+    no blueprint output at all.
+
+    This function reads and never writes. In particular it does not create a
+    baseline in `state/blueprints.json` — only `blueprint touch` does that, so
+    `doctor` stays safe for a scheduler to run.
+    """
+    if not config.blueprints.declared:
+        return
+
+    directory = config.blueprint_dir()
+    if not directory.is_dir():
+        report.add(
+            "blueprint:files",
+            False,
+            f"[blueprints].dir does not exist: {directory}",
+            hint=f"create it or fix [blueprints].dir in {config.path}",
+        )
+        return
+
+    statuses = blueprints.status(config)
+    if not statuses:
+        report.add(
+            "blueprint:files",
+            True,
+            f"none declared; the directory is {config.blueprints.dir}",
+        )
+        return
+
+    # --- errors ---
+
+    missing = [item.path for item in statuses if not item.exists]
+    total_pending, exact = blueprints.total_pending(statuses)
+    report.add(
+        "blueprint:files",
+        not missing,
+        f"{len(statuses)} declared, {total_pending} pending"
+        + ("" if exact else " (indicative: not every count has a structural anchor)")
+        + (f"; missing: {', '.join(missing)}" if missing else ""),
+        hint="a declared blueprint must exist, or stop declaring it" if missing else None,
+    )
+
+    shadows = blueprints.shadow_copies(config)
+    flat = [f"{name} ← {', '.join(copies)}" for name, copies in sorted(shadows.items())]
+    report.add(
+        "blueprint:shadows",
+        not shadows,
+        "no dated or versioned copies beside a blueprint"
+        if not shadows
+        else "; ".join(flat),
+        hint=(
+            "a blueprint is overwritten in place; delete the copy, or whitelist the name "
+            "in [blueprints].ignore if it is legitimate"
+            if shadows
+            else None
+        ),
+    )
+
+    unowned: list[str] = []
+    for item in statuses:
+        for owner in item.owners:
+            if owner not in config.seats:
+                unowned.append(f"{item.path} → {owner}")
+    report.add(
+        "blueprint:owners",
+        not unowned,
+        "every blueprint is owned by a declared seat"
+        if not unowned
+        else "owners that are not declared seats: " + ", ".join(unowned),
+        hint="seatkit seat set <seat> …, or fix the owners in [blueprints].files" if unowned else None,
+    )
+
+    if config.blueprints.require_evidence or config.blueprints.evidence.pattern:
+        broken = [
+            f"{item.path} → {citation}"
+            for item in statuses
+            for citation in item.broken_citations
+        ]
+        cited = sum(len(item.citations) for item in statuses)
+        no_evidence = [
+            item.path
+            for item in statuses
+            if item.exists and config.blueprints.require_evidence and not item.citations
+        ]
+        trouble = broken + [f"{path} (cites nothing)" for path in no_evidence]
+        report.add(
+            "blueprint:evidence",
+            not trouble,
+            f"{cited} citation{'s' if cited != 1 else ''} all resolve"
+            if not trouble
+            else "; ".join(trouble),
+            hint=(
+                "a causal evidence chain has to point at something that exists"
+                if trouble
+                else None
+            ),
+        )
+
+    # --- warnings ---
+
+    unmarked = [item.path for item in statuses if item.exists and not item.marked]
+    report.add(
+        "blueprint:states",
+        not unmarked,
+        "every blueprint carries a state mark"
+        if not unmarked
+        else "no state mark found in: " + ", ".join(unmarked),
+        hint="mark the content verified / candidate / pending" if unmarked else None,
+        severity=WARN,
+    )
+
+    if config.blueprints.require_diagram:
+        no_diagram = [item.path for item in statuses if item.exists and not item.has_diagram]
+        report.add(
+            "blueprint:diagram",
+            not no_diagram,
+            "every blueprint has a diagram"
+            if not no_diagram
+            else "no diagram found in: " + ", ".join(no_diagram),
+            hint="the diagram is meant to stay in step with the text" if no_diagram else None,
+            severity=WARN,
+        )
+
+    if config.blueprints.index:
+        index = config.blueprint_index()
+        if index is None or not index.is_file():
+            report.add(
+                "blueprint:index",
+                False,
+                f"[blueprints].index does not exist: {index}",
+                hint="the index is the one page a human reads; create it or drop the key",
+                severity=WARN,
+            )
+        else:
+            mentioned = blueprints.index_mentions(config)
+            absent = [item.path for item in statuses if item.path not in mentioned]
+            report.add(
+                "blueprint:index",
+                not absent,
+                f"the index links all {len(statuses)} blueprints"
+                if not absent
+                else "not reachable from the index: " + ", ".join(absent),
+                hint="a blueprint nobody can find from the index is not doing its job"
+                if absent
+                else None,
+                severity=WARN,
+            )
+
+    untriggered = [item.path for item in statuses if item.untriggered]
+    needs_refresh = [
+        f"{item.path} ({'; '.join(item.needs_refresh)})"
+        for item in statuses
+        if item.needs_refresh
+    ]
+    never = [item.path for item in statuses if item.exists and item.never_touched]
+    detail_parts = []
+    if untriggered:
+        detail_parts.append("changed with no trigger recorded: " + ", ".join(untriggered))
+    if needs_refresh:
+        detail_parts.append("a ruling says these need updating: " + ", ".join(needs_refresh))
+    if never:
+        detail_parts.append(f"{len(never)} with no baseline yet")
+    report.add(
+        "blueprint:stale",
+        not (untriggered or needs_refresh),
+        "; ".join(detail_parts) if detail_parts else "all baselines current",
+        hint=(
+            "record the reason with: seatkit blueprint touch <path> --trigger <trigger>"
+            if untriggered or needs_refresh or never
+            else None
+        ),
+        severity=WARN,
+    )

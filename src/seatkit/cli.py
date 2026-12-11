@@ -1,8 +1,9 @@
 """Command line interface.
 
-Fifteen top-level commands, deliberately bounded: ten implemented, five
-declared. The five that are not implemented in this milestone say so and exit 2
-rather than pretending to work.
+Sixteen top-level commands, deliberately bounded. The count is a design red
+line, not an accident: `blueprint` was added for the current-state face and
+the pending roll-up was folded into `digest` rather than given a command of its
+own, so the surface grew by one.
 """
 
 from __future__ import annotations
@@ -13,18 +14,19 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from . import assignments
+from . import assignments, blueprints
 from . import decisions as decisions_mod
 from . import doctor as doctor_mod
 from . import hosts, inbox, initialise, ledger, presets, registry
 from . import migrate as migrate_mod
 from .assignments import AssignmentError
-from .config import KNOWN_KINDS, Config, ConfigError, load
+from .blueprints import BlueprintError
+from .config import BLUEPRINT_TRIGGERS, KNOWN_KINDS, Config, ConfigError, load
 from .ledger import LedgerError
 
 IMPLEMENTED = (
-    "init, doctor, seat, log, render, archive, decide, ring, digest, preset, "
-    "brief, report, accept, msg, migrate"
+    "init, doctor, seat, log, render, archive, decide, ring, digest, blueprint, "
+    "preset, brief, report, accept, msg, migrate"
 )
 
 
@@ -64,12 +66,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         _out(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
     else:
         for check in report.checks:
-            mark = "ok  " if check.ok else "FAIL"
+            if check.ok:
+                mark = "ok  "
+            elif check.warned:
+                mark = "warn"
+            else:
+                mark = "FAIL"
             _out(f"{mark} {check.name}: {check.detail}")
             if check.hint and not check.ok:
                 _out(f"     → {check.hint}")
         _out()
-        _out("all checks passed" if report.ok else "problems found")
+        warnings = len(report.warnings)
+        tail = f", {warnings} warning{'s' if warnings != 1 else ''}" if warnings else ""
+        _out(("all checks passed" if report.ok else "problems found") + tail)
     return 0 if report.ok else 1
 
 
@@ -177,6 +186,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
     if args.decide_command == "resolve":
         record = decisions_mod.resolve(config, args.id, answer=args.answer, by=args.by)
         _out(f"{record['id']} resolved: {record['answer']}")
+        _blueprint_followup(config, args, f"decision {record['id']} resolved")
         return 0
 
     items = decisions_mod.expired(config) if args.expired else decisions_mod.open_items(config)
@@ -232,6 +242,32 @@ def cmd_digest(args: argparse.Namespace) -> int:
     _out(f"open decisions you own ({len(open_for_seat)}):")
     for item in open_for_seat:
         _out(f"  - {item['id']} expires {item.get('expires_at')}: {item['question']}")
+    if config.blueprints.declared and config.blueprints.files:
+        statuses = blueprints.status(config)
+        total, exact = blueprints.total_pending(statuses)
+        _out()
+        _out(
+            f"blueprints waiting on a decision ({total}"
+            + ("" if exact else " indicative")
+            + "):"
+        )
+        for item in statuses:
+            if not item.pending.count and not item.needs_refresh and item.exists:
+                continue
+            mine = " ← yours" if seat.id in item.owners else ""
+            notes = []
+            if not item.exists:
+                notes.append("MISSING")
+            if item.needs_refresh:
+                notes.append("needs refresh")
+            if item.pending.source == "regex":
+                notes.append("count is indicative")
+            tail = f" [{'; '.join(notes)}]" if notes else ""
+            _out(f"  - {item.path}: {item.pending.count} pending{mine}{tail}")
+        index = config.blueprint_index()
+        if index:
+            _out(f"  the one page to read: {index}")
+
     _out()
     _out(f"last {len(recent)} ledger entries:")
     for entry in recent:
@@ -248,6 +284,95 @@ def cmd_digest(args: argparse.Namespace) -> int:
         _out()
         _out(f"still unread; the seat acks them with: seatkit digest --seat {seat.id} --ack")
     registry.touch(config, seat.id)
+    return 0
+
+
+def _blueprint_followup(config: Config, args: argparse.Namespace, reason: str) -> None:
+    """Flag the blueprints a ruling just made out of date, or remind the caller.
+
+    Two of the three trigger events pass through this CLI — an acceptance that
+    changes a default, and a resolved decision — so the tool can flag the
+    blueprint itself rather than trust a seat to remember. It is a flag and
+    never a prompt: both commands are run by agents and by the machine's
+    scheduler, so nothing here may wait on stdin.
+    """
+    if not config.blueprints.declared:
+        return
+    chosen = list(getattr(args, "blueprint", None) or ())
+    if chosen:
+        blueprints.mark_refresh(config, chosen, reason)
+        _out()
+        _out(f"blueprint(s) flagged for update: {', '.join(chosen)}")
+        _out("clear each one with: seatkit blueprint touch <path> --trigger <trigger>")
+        return
+    if getattr(args, "no_blueprint", False):
+        return
+    _out()
+    _out(
+        "note: if this changed a default or froze an interface, say which blueprint "
+        "it affects with --blueprint <path> (or --no-blueprint to say none)"
+    )
+
+
+def cmd_blueprint(args: argparse.Namespace) -> int:
+    config = _load(args)
+    if not config.blueprints.declared:
+        _out("this project declares no [blueprints] section, so there is nothing to list")
+        _out(f"add one to {config.path} to start tracking current-state documents")
+        return 2
+
+    if args.blueprint_command == "touch":
+        record = blueprints.touch(config, args.path, trigger=args.trigger, by=args.by)
+        _out(f"{record['path']} baseline recorded: {record['hash']} ({record['last_trigger']})")
+        ledger.append(
+            config,
+            kind="progress",
+            text=f"blueprint {record['path']} updated ({record['last_trigger']})",
+            seat=args.by,
+            refs=[record["path"]],
+        )
+        return 0
+
+    statuses = blueprints.status(config)
+    if args.json:
+        _out(
+            json.dumps(
+                {
+                    "dir": config.blueprints.dir,
+                    "index": config.blueprints.index,
+                    "blueprints": [item.as_dict() for item in statuses],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    total, exact = blueprints.total_pending(statuses)
+    _out(f"# {config.name} — blueprints in {config.blueprints.dir}")
+    _out()
+    for item in statuses:
+        flags = []
+        if not item.exists:
+            flags.append("MISSING")
+        if item.untriggered:
+            flags.append("changed with no trigger")
+        if item.needs_refresh:
+            flags.append("needs refresh")
+        if item.exists and item.never_touched:
+            flags.append("no baseline")
+        if item.broken_citations:
+            flags.append(f"{len(item.broken_citations)} broken citation(s)")
+        suffix = f"  [{'; '.join(flags)}]" if flags else ""
+        owners = ", ".join(item.owners) or "(nobody)"
+        _out(f"  {item.path}  — {owners}  {item.pending.count} pending{suffix}")
+    _out()
+    _out(
+        f"{total} pending in total"
+        + ("" if exact else " (indicative: not every count has a structural anchor)")
+    )
+    if config.blueprints.index:
+        _out(f"the one page to read: {config.blueprint_path(config.blueprints.index)}")
     return 0
 
 
@@ -434,6 +559,8 @@ def cmd_accept(args: argparse.Namespace) -> int:
         seat=outcome.brief.get("seat"),
         refs=[args.id, outcome.record.get("id", "")],
     )
+    if outcome.ok:
+        _blueprint_followup(config, args, f"accepted brief {args.id}")
     return 0 if outcome.ok else 1
 
 
@@ -563,6 +690,21 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 # --- parser -----------------------------------------------------------------
 
 
+def _add_blueprint_followup_args(parser: argparse.ArgumentParser) -> None:
+    """Flags shared by the two commands that can make a blueprint out of date."""
+    parser.add_argument(
+        "--blueprint",
+        action="append",
+        metavar="PATH",
+        help="repeatable; a blueprint this ruling makes out of date",
+    )
+    parser.add_argument(
+        "--no-blueprint",
+        action="store_true",
+        help="this ruling affects no blueprint (silences the reminder)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="seatkit",
@@ -630,6 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
     d_resolve.add_argument("id")
     d_resolve.add_argument("--answer", required=True)
     d_resolve.add_argument("--by", required=True)
+    _add_blueprint_followup_args(d_resolve)
     d_list = decide_sub.add_parser("list")
     d_list.add_argument("--expired", action="store_true")
     d_list.add_argument("--json", action="store_true")
@@ -652,6 +795,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="mark the inbox messages read (the seat does this once it has read them)",
     )
     p_digest.set_defaults(func=cmd_digest)
+
+    p_blueprint = subparsers.add_parser(
+        "blueprint",
+        help="the current-state documents: what is pending, and what changed without a reason",
+    )
+    blueprint_sub = p_blueprint.add_subparsers(dest="blueprint_command", required=True)
+    bp_list = blueprint_sub.add_parser("list", help="every declared blueprint and its state")
+    bp_list.add_argument("--json", action="store_true")
+    bp_touch = blueprint_sub.add_parser(
+        "touch", help="record that a blueprint was updated, and for which trigger"
+    )
+    bp_touch.add_argument("path", help="the blueprint's path, as declared in [blueprints].files")
+    bp_touch.add_argument(
+        "--trigger",
+        required=True,
+        help=f"why it changed; one of: {', '.join(BLUEPRINT_TRIGGERS)}",
+    )
+    bp_touch.add_argument("--by", help="which seat updated it")
+    p_blueprint.set_defaults(func=cmd_blueprint)
 
     p_brief = subparsers.add_parser(
         "brief", help="hand work to a seat with a report path and acceptance checks"
@@ -722,6 +884,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not run the declared checks (recorded in the acceptance log)",
     )
+    _add_blueprint_followup_args(p_accept)
     p_accept.set_defaults(func=cmd_accept)
 
     p_msg = subparsers.add_parser(
@@ -783,6 +946,7 @@ def main(argv: list[str] | None = None) -> int:
         ConfigError,
         LedgerError,
         AssignmentError,
+        BlueprintError,
         migrate_mod.MigrateError,
         initialise.InitError,
         presets.PresetError,
