@@ -145,7 +145,9 @@ in `doctor` instead of being a matter of trust. How a state mark is recognised
 is declared in config, never guessed: counting the words undercounted a real
 page by more than half, so with a structural anchor the rows are counted and
 the number is authoritative, and without one every surface that prints it says
-it is indicative.
+it is indicative. The anchor usually sits on the index page that aggregates
+every area, so that is where the roll-up is counted; the per-document figures
+are a breakdown and say so.
 
 And one non-feature: **seatkit never leaves a resident process behind.**
 Anything periodic is an idempotent command (`doctor`, `digest`) that the

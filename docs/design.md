@@ -236,6 +236,19 @@ quietly returned zero would read as "nothing is pending", which is the exact
 failure this feature exists to prevent. Only a *valid* selector that matches
 nothing falls back to the regex, and it says so when it does.
 
+**The roll-up comes from the index, not from adding up the documents.** This
+was wrong first, and the mistake is worth keeping written down because the
+unit tests all passed while it was wrong. The anchor lives on the index page,
+which aggregates every area; the per-area documents carry only prose marks. So
+applying the selector to each declared document finds nothing, falls back to
+the regex on all of them, and never counts the index at all — on a real
+six-document set that reported 12 where the index's table had 17 rows. A
+feature whose whole claim is "a number you can trust" therefore did not engage
+in the layout it was designed for, and a test against a single copied page
+could not see it. The index is asked first; the per-document figures remain as
+a breakdown, each labelled a prose match, so six rows adding to 12 under a
+total of 17 is self-explaining rather than alarming.
+
 The honest limit: none of this can tell whether a blueprint's content is true.
 It keeps the shape honest and shrinks what a human has to read. Someone still
 has to read it.
