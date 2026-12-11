@@ -566,6 +566,25 @@ def test_a_missing_blueprint_dir_is_one_error_not_a_pile(project):
     assert checks["blueprint:files"].failed
 
 
+def test_a_bad_selector_fails_one_check_instead_of_aborting_the_report(project):
+    """doctor exists to list every problem at once; one bad key must not end it."""
+    config_path = _write_project(project)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            '"#pending-table tbody tr"', '"#pending-table > tbody > tr"'
+        ),
+        encoding="utf-8",
+    )
+    report = doctor.run(load(config_path), skip_smoke=True)
+    names = [check.name for check in report.checks]
+    # The later checks still ran, and the blueprint reads did not raise.
+    assert "blueprint:config" in names
+    assert "assignments" in names and "decisions" in names
+    assert "blueprint:files" not in names
+    bad = next(c for c in report.checks if c.name == "blueprint:config")
+    assert bad.failed and "child combinator" in bad.detail
+
+
 def test_require_diagram_warns_only_when_asked(bp):
     assert "blueprint:diagram" not in _checks(bp)
     path = bp.path

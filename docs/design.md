@@ -219,9 +219,15 @@ Two choices inside that are worth stating, because both were mistakes first:
 **How a mark is recognised is declared, never guessed.** Counting the words in
 the text was tried against a real index page and undercounted by more than
 half: the phrase appears in the heading and the legend, but a table does not
-repeat it once per row, so 17 pending items matched the word 7 times. A number
-that is wrong by half is worse than no number, because it looks like a
-measurement. With a structural anchor (`selector_pending`) the rows themselves
+repeat it once per row, so a page with 17 pending items contained the phrase
+8 times. A number that is wrong by half is worse than no number, because it
+looks like a measurement.
+
+The same mistake has a second floor, worth recording because it was made
+twice: counting those occurrences with `grep -c` gives 7, not 8, because
+`grep -c` reports matching *lines*. So three plausible ways of asking "how
+many are pending" gave 7, 8 and 17 on one unchanged page, and only the one
+that counts the rows is right. With a structural anchor (`selector_pending`) the rows themselves
 are counted and the figure is authoritative; without one the regex is a
 fallback and every surface that prints the number says it is indicative.
 

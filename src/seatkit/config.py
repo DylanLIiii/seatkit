@@ -108,10 +108,12 @@ class BlueprintStates:
     """How this project writes its three states. Declared, never guessed.
 
     Counting by matching the words in the text was tried and is wrong: the
-    phrase appears in headings and legends but not once per row, so a page with
-    17 pending rows matched the word 7 times. Where the page has a structural
-    anchor, `selector_pending` counts the rows themselves and is authoritative;
-    the regexes are the fallback for formats that have no anchor.
+    phrase appears in headings and legends but not once per row, so a real page
+    with 17 pending rows contained the phrase 8 times. (And `grep -c` made that
+    look like 7, because it counts matching *lines*, not matches — the same
+    mistake one level down.) Where the page has a structural anchor,
+    `selector_pending` counts the rows themselves and is authoritative; the
+    regexes are the fallback for formats that have no anchor.
     """
 
     verified: str | None = None
@@ -448,11 +450,11 @@ def validate(config: Config) -> list[str]:
         if seat.host != "local" and not seat.ref:
             problems.append(f"seat {seat.id!r} on host {seat.host!r} has no ref, so it cannot be reached")
 
-    problems.extend(_validate_blueprints(config))
+    problems.extend(validate_blueprints(config))
     return problems
 
 
-def _validate_blueprints(config: Config) -> list[str]:
+def validate_blueprints(config: Config) -> list[str]:
     """Shape of [blueprints] only.
 
     Whether the declared files are actually there, owned, marked and cited is

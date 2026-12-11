@@ -14,7 +14,7 @@ from typing import Any
 from . import assignments, blueprints
 from . import decisions as decisions_mod
 from . import hosts, ledger, presets, registry
-from .config import Config, validate
+from .config import Config, validate, validate_blueprints
 
 
 ERROR = "error"
@@ -212,6 +212,20 @@ def _blueprint_checks(config: Config, report: Report) -> None:
     `doctor` stays safe for a scheduler to run.
     """
     if not config.blueprints.declared:
+        return
+
+    # A malformed [blueprints] — an unsupported selector, a bad regex — would
+    # make the reads below raise and take the whole report with it. The point
+    # of doctor is to list every problem at once, so stop at a named failure
+    # here and let the rest of the checks still run.
+    config_problems = validate_blueprints(config)
+    if config_problems:
+        report.add(
+            "blueprint:config",
+            False,
+            "; ".join(config_problems),
+            hint=f"fix [blueprints] in {config.path}",
+        )
         return
 
     directory = config.blueprint_dir()
