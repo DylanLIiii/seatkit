@@ -42,7 +42,7 @@ def test_every_declared_command_is_implemented(capsys):
 
     actions = [a for a in build_parser()._actions if getattr(a, "choices", None)]
     commands = sorted(set(actions[0].choices))
-    assert len(commands) == 15, commands
+    assert len(commands) == 16, commands
     for name in commands:
         assert name in IMPLEMENTED, name
 

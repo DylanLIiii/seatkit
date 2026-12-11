@@ -43,6 +43,11 @@ def registry_path(config: Config) -> Path:
     return config.store / "state" / "registry.json"
 
 
+def blueprints_state_path(config: Config) -> Path:
+    """Content hash plus last trigger per blueprint, so an untriggered edit shows."""
+    return config.store / "state" / "blueprints.json"
+
+
 def decisions_path(config: Config) -> Path:
     return config.store / "decisions" / "decisions.jsonl"
 

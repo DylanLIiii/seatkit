@@ -6,12 +6,22 @@ Absolute paths live here and nowhere else. Every other module takes a Config.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .selector import SelectorError
+from .selector import parse as parse_selector
+
 CONFIG_DIR = ".seatkit"
 CONFIG_NAME = "seatkit.toml"
+
+HTML_SUFFIXES = (".html", ".htm")
+# The three events that are allowed to change a blueprint. Anything else is an
+# edit without a reason, which is what `blueprint touch --trigger` exists to
+# make visible.
+BLUEPRINT_TRIGGERS = ("verdict_changes_default", "release_freeze", "owner_ruling")
 
 KNOWN_KINDS = ("progress", "decision", "incident", "exp", "brief", "report", "accept")
 RECORD_WHEN_CHOICES = ("cross_seat_schedule", "external_contract", "milestone", "all")
@@ -86,6 +96,58 @@ class Seat:
 
 
 @dataclass(frozen=True)
+class Blueprint:
+    """One current-state document: a fixed path, and the seats answerable for it."""
+
+    path: str
+    owners: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BlueprintStates:
+    """How this project writes its three states. Declared, never guessed.
+
+    Counting by matching the words in the text was tried and is wrong: the
+    phrase appears in headings and legends but not once per row, so a real page
+    with 17 pending rows contained the phrase 8 times. (And `grep -c` made that
+    look like 7, because it counts matching *lines*, not matches — the same
+    mistake one level down.) Where the page has a structural anchor,
+    `selector_pending` counts the rows themselves and is authoritative; the
+    regexes are the fallback for formats that have no anchor.
+    """
+
+    verified: str | None = None
+    candidate: str | None = None
+    pending: str | None = None
+    selector_pending: str | None = None
+
+
+@dataclass(frozen=True)
+class BlueprintEvidence:
+    """How a causal evidence citation is recognised, and where it may point."""
+
+    pattern: str | None = None
+    roots: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Blueprints:
+    dir: str = "docs/blueprints"
+    index: str | None = None
+    files: tuple[Blueprint, ...] = ()
+    # Filenames that legitimately look like a dated or versioned copy.
+    ignore: tuple[str, ...] = ()
+    states: BlueprintStates = field(default_factory=BlueprintStates)
+    evidence: BlueprintEvidence = field(default_factory=BlueprintEvidence)
+    triggers: tuple[str, ...] = BLUEPRINT_TRIGGERS
+    require_diagram: bool = False
+    require_evidence: bool = False
+    # False when the project ships no [blueprints] section at all, in which case
+    # every blueprint check stays silent instead of inventing a default layout.
+    declared: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     root: Path
     path: Path
@@ -101,6 +163,18 @@ class Config:
     hosts: dict[str, Host] = field(default_factory=dict)
     default_host: str = "local"
     seats: dict[str, Seat] = field(default_factory=dict)
+    blueprints: Blueprints = field(default_factory=Blueprints)
+
+    def blueprint_dir(self) -> Path:
+        return (self.root / self.blueprints.dir).resolve()
+
+    def blueprint_path(self, relative: str) -> Path:
+        return (self.blueprint_dir() / relative).resolve()
+
+    def blueprint_index(self) -> Path | None:
+        if not self.blueprints.index:
+            return None
+        return self.blueprint_path(self.blueprints.index)
 
     def seat(self, seat_id: str) -> Seat:
         try:
@@ -141,6 +215,64 @@ def _seat_from_table(seat_id: str, table: dict, default_host: str) -> Seat:
         model=table.get("model"),
         scope=tuple(str(s) for s in scope),
         worktree=table.get("worktree"),
+    )
+
+
+def _as_tuple(value: object, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, (list, tuple)):
+        return tuple(str(item) for item in value)
+    return default
+
+
+def _blueprints_from_table(raw: dict | None) -> Blueprints:
+    """Parse [blueprints]. Absent section means every blueprint check is off.
+
+    Note the TOML ordering trap this guards against: `triggers`,
+    `require_diagram` and `require_evidence` are top-level keys of
+    [blueprints], so in the file they must appear *before* the
+    [blueprints.states] and [blueprints.evidence] sub-tables. Written after
+    them they would silently belong to the sub-table instead. They are read
+    from the top-level mapping here, so a misplaced key reads as absent and
+    `doctor` reports the default rather than a half-applied setting.
+    """
+    if raw is None:
+        return Blueprints()
+
+    states_raw = raw.get("states", {}) or {}
+    evidence_raw = raw.get("evidence", {}) or {}
+
+    files: list[Blueprint] = []
+    for entry in raw.get("files", ()) or ():
+        if isinstance(entry, str):
+            files.append(Blueprint(path=entry))
+        elif isinstance(entry, dict) and entry.get("path"):
+            files.append(
+                Blueprint(path=str(entry["path"]), owners=_as_tuple(entry.get("owners")))
+            )
+
+    return Blueprints(
+        dir=str(raw.get("dir", Blueprints.dir)),
+        index=str(raw["index"]) if raw.get("index") else None,
+        files=tuple(files),
+        ignore=_as_tuple(raw.get("ignore")),
+        states=BlueprintStates(
+            verified=states_raw.get("verified"),
+            candidate=states_raw.get("candidate"),
+            pending=states_raw.get("pending"),
+            selector_pending=states_raw.get("selector_pending"),
+        ),
+        evidence=BlueprintEvidence(
+            pattern=evidence_raw.get("pattern"),
+            roots=_as_tuple(evidence_raw.get("roots")),
+        ),
+        triggers=_as_tuple(raw.get("triggers"), BLUEPRINT_TRIGGERS),
+        require_diagram=bool(raw.get("require_diagram", False)),
+        require_evidence=bool(raw.get("require_evidence", False)),
+        declared=True,
     )
 
 
@@ -226,6 +358,7 @@ def load(path: Path | None = None) -> Config:
         hosts=hosts,
         default_host=default_host,
         seats=seats,
+        blueprints=_blueprints_from_table(raw.get("blueprints")),
     )
 
 
@@ -316,5 +449,95 @@ def validate(config: Config) -> list[str]:
             problems.append(f"seat {seat.id!r} uses undeclared host {seat.host!r}")
         if seat.host != "local" and not seat.ref:
             problems.append(f"seat {seat.id!r} on host {seat.host!r} has no ref, so it cannot be reached")
+
+    problems.extend(validate_blueprints(config))
+    return problems
+
+
+def validate_blueprints(config: Config) -> list[str]:
+    """Shape of [blueprints] only.
+
+    Whether the declared files are actually there, owned, marked and cited is
+    `doctor`'s job, so each of those reads as its own named check instead of
+    one long config string.
+    """
+    blueprints = config.blueprints
+    if not blueprints.declared:
+        return []
+
+    problems: list[str] = []
+    seen: set[str] = set()
+    for entry in blueprints.files:
+        if entry.path in seen:
+            problems.append(f"[blueprints] declares {entry.path!r} twice")
+        seen.add(entry.path)
+        if not entry.owners:
+            problems.append(
+                f"[blueprints] {entry.path!r} declares no owners, so no seat is answerable "
+                "for keeping it current"
+            )
+
+    for label, pattern in (
+        ("states.verified", blueprints.states.verified),
+        ("states.candidate", blueprints.states.candidate),
+        ("states.pending", blueprints.states.pending),
+        ("evidence.pattern", blueprints.evidence.pattern),
+    ):
+        if pattern is None:
+            continue
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            problems.append(f"[blueprints.{label}] is not a valid regular expression: {exc}")
+
+    selector = blueprints.states.selector_pending
+    if selector is not None:
+        # An unsupported selector is a config error, never a quiet fall back to
+        # the regex: the fallback is only for a valid selector that matches
+        # nothing. Otherwise a typo would read as "0 pending".
+        try:
+            parse_selector(selector)
+        except SelectorError as exc:
+            problems.append(f"[blueprints.states].selector_pending {exc}")
+        else:
+            targets = [entry.path for entry in blueprints.files]
+            if blueprints.index:
+                targets.append(blueprints.index)
+            if targets and not any(
+                target.lower().endswith(HTML_SUFFIXES) for target in targets
+            ):
+                problems.append(
+                    "[blueprints.states].selector_pending is declared but no blueprint or "
+                    "index is HTML, so the selector can never match. Remove it and rely on "
+                    "[blueprints.states].pending, or point index at the HTML page."
+                )
+
+    if blueprints.require_evidence and not blueprints.evidence.pattern:
+        problems.append(
+            "[blueprints].require_evidence is true but [blueprints.evidence].pattern is "
+            "missing, so there is nothing to recognise a citation with"
+        )
+    if blueprints.evidence.pattern and not blueprints.evidence.roots:
+        problems.append(
+            "[blueprints.evidence].pattern is declared without roots, so a citation could "
+            "not be resolved to a path on disk"
+        )
+    for root in blueprints.evidence.roots:
+        if Path(root).is_absolute():
+            problems.append(
+                f"[blueprints.evidence].roots entry {root!r} is absolute; roots are relative "
+                "to the project root so the config stays portable"
+            )
+
+    for trigger in blueprints.triggers:
+        if trigger not in BLUEPRINT_TRIGGERS:
+            problems.append(
+                f"[blueprints].triggers has unknown value {trigger!r}; "
+                f"known: {BLUEPRINT_TRIGGERS}"
+            )
+    if not blueprints.triggers:
+        problems.append(
+            "[blueprints].triggers is empty, so every edit would count as untriggered"
+        )
 
     return problems
