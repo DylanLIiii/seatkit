@@ -171,7 +171,8 @@ of a tool's own background process is silence.
 Command count is a budget: sixteen, all implemented. `blueprint` is the only
 one added since milestone 3, and the pending roll-up it needed went into
 `digest` rather than becoming a command of its own, which is what a budget is
-for. While
+for. Enabling the feature went the same way: `blueprint init` is a subcommand,
+not a seventeenth command. While
 one was not, it stayed declared, documented as ⏳, and exited 2 with a message
 naming what was missing — rather than being absent (so a script "works" by
 doing nothing) or stubbed to return success. The convention stays for the next
@@ -206,7 +207,19 @@ answering it from a stream means reading all of it and hoping nothing later
 contradicts what you just read.
 
 So a blueprint is a separate object with the opposite properties: a fixed
-path, overwritten in place, bounded by construction. `render` does not cover
+path, overwritten in place, bounded by construction.
+
+It is also **opt-in, and opted into after the main setup** (the project
+owner's decision). A project configures coordination first and then
+chooses whether it keeps current-state documents, so the default charter
+and instructions say nothing about blueprints at all:
+a discipline for documents you have not chosen to keep is noise in your own
+charter. `seatkit blueprint init` writes the section, creates the directory
+and the index, and appends the discipline — one step, so the rules and the
+thing they govern arrive together. An earlier revision shipped the section as
+a commented-out template instead; that template had to stay parseable and in
+step with the checks, and it failed both at least once, so generating it from
+code that validates its own output through the real parser replaced it. `render` does not cover
 this; its output is a view of the stream. The tool checks the three
 disciplines a machine can check — the declared files exist with no dated or
 versioned copies beside them, each has an owning seat, and every causal

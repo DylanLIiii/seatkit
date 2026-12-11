@@ -276,6 +276,19 @@ def _blueprints_from_table(raw: dict | None) -> Blueprints:
     )
 
 
+def blueprints_from_toml(text: str) -> Blueprints:
+    """Parse a *candidate* config text's [blueprints] exactly as `load` would.
+
+    So that code which generates a `[blueprints]` section can check its own
+    output through the real parser and `validate_blueprints` before anything
+    touches disk. Writing a template that the tool's own checks then reject is
+    a mistake this project has already made once.
+
+    Raises `tomllib.TOMLDecodeError` if the text is not valid TOML.
+    """
+    return _blueprints_from_table(tomllib.loads(text).get("blueprints"))
+
+
 def load(path: Path | None = None) -> Config:
     """Load the config. Raises ConfigError when absent or unparseable.
 

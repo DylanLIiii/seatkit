@@ -255,3 +255,80 @@ def test_a_broken_blueprints_config_does_not_cost_the_seat_its_digest(project, c
     out = capsys.readouterr().out
     assert "cannot be read" in out
     assert "inbox" in out and "open decisions you own" in out
+
+
+# --- `blueprint init`: the opt-in step -------------------------------------
+
+
+def test_init_through_the_cli_sets_the_project_up(project, capsys):
+    """One command takes a project from no blueprints to a green doctor."""
+    config_arg = str(project.path)
+    assert main(["--config", config_arg, "blueprint", "init"]) == 0
+    out = capsys.readouterr().out
+    assert "[blueprints] added to" in out
+    assert "blueprint discipline appended to" in out
+
+    config = load(project.path)
+    assert config.blueprints.declared is True
+    assert main(["--config", config_arg, "doctor", "--skip-smoke"]) == 0
+    # And the feature it just enabled is usable, where before it refused.
+    assert main(["--config", config_arg, "blueprint", "list"]) == 0
+
+
+def test_list_points_at_init_when_nothing_is_declared(project, capsys):
+    """The refusal has to name the way out, not just the config path."""
+    assert main(["--config", str(project.path), "blueprint", "list"]) == 2
+    out = capsys.readouterr().out
+    assert "seatkit blueprint init" in out
+
+
+def test_init_twice_reports_nothing_to_do(project, capsys):
+    config_arg = str(project.path)
+    assert main(["--config", config_arg, "blueprint", "init"]) == 0
+    capsys.readouterr()
+    assert main(["--config", config_arg, "blueprint", "init"]) == 0
+    out = capsys.readouterr().out
+    assert "nothing to do" in out
+
+
+def test_init_reports_the_real_paths_not_the_defaults(project, capsys):
+    """The Config was loaded before the section existed, so the command must
+    report the paths the run settled on rather than the parser's defaults."""
+    assert main(
+        ["--config", str(project.path), "blueprint", "init", "--dir", "docs/state",
+         "--index", "home.md"]
+    ) == 0
+    out = capsys.readouterr().out
+    assert "docs/state" in out
+    assert "home.md" in out
+    assert "docs/blueprints" not in out
+
+
+def test_a_preset_this_version_does_not_ship_is_refused(project, capsys):
+    """No fragment to install, so say that instead of writing half the change."""
+    text = project.path.read_text(encoding="utf-8").replace(
+        'preset = "research"', 'preset = "archaeology"'
+    )
+    project.path.write_text(text, encoding="utf-8")
+    assert main(["--config", str(project.path), "blueprint", "init"]) == 1
+    assert load(project.path).blueprints.declared is False
+
+
+def test_the_discipline_is_readable_through_the_cli(project, capsys):
+    """Judging the discipline before adopting it must work at the command
+    surface, not only in the library.
+
+    This was a real bug: `presets.read` accepted the fragment while argparse
+    still restricted `--file` to the installed three, so the unit test passed
+    and the command a user types failed.
+    """
+    for preset in ("research", "engineering"):
+        assert main(
+            ["--config", str(project.path), "preset", preset,
+             "--file", "blueprint-instructions.md"]
+        ) == 0
+        assert "current-state face" in capsys.readouterr().out
+
+    # The default output stays free of it: that is the promise of opting in.
+    assert main(["--config", str(project.path), "preset", "research"]) == 0
+    assert "blueprint" not in capsys.readouterr().out.lower()

@@ -31,13 +31,20 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import store
-from .config import HTML_SUFFIXES, Blueprint, Config
+from . import presets, store
+from .config import (
+    HTML_SUFFIXES,
+    Blueprint,
+    Blueprints,
+    Config,
+    blueprints_from_toml,
+    validate_blueprints,
+)
 from .selector import SelectorError
 from .selector import count as selector_count
 
@@ -497,3 +504,216 @@ def mark_refresh(config: Config, paths: list[str], reason: str) -> list[str]:
         state[path] = record
     write_state(config, state)
     return paths
+
+
+# --- enabling the feature -------------------------------------------------
+#
+# Blueprints are opt-in, and the opt-in is a deliberate step rather than a
+# default. A project that has not chosen to keep current-state documents should
+# not find a discipline for them sitting in its own charter, so `seatkit init`
+# ships neither the `[blueprints]` section nor the prose. Both arrive here,
+# together, when the project asks for them.
+
+_DEFAULT_INDEX = "index.md"
+
+# Mind the key order: `triggers`, `require_diagram` and `require_evidence` are
+# keys of [blueprints] itself, so they must stay *above* the sub-tables.
+# Written below them TOML would make them keys of the sub-table, and all three
+# would silently stop working. The literal braces in the `files` comment are
+# why this is substituted rather than str.format-ed.
+_SECTION_TEMPLATE = """
+[blueprints]
+# The current-state face: one document per area, at a fixed path, overwritten
+# in place. The ledger keeps the history; a blueprint is the present tense.
+dir = "__DIR__"
+index = "__INDEX__"      # the one page a human reads first
+files = []               # { path = "<name>.md", owners = ["<seat>"] }
+ignore = []              # names that only look like a dated or -v2 copy
+# These three are keys of [blueprints] itself and must stay above the
+# sub-tables below. Written under them they would belong to the sub-table.
+triggers = [__TRIGGERS__]
+require_diagram = false
+require_evidence = false
+
+[blueprints.states]
+# How *this* project writes the three states, as regexes. Adapt them to your
+# own wording rather than adopting these.
+verified = "\\\\[verified\\\\]"
+candidate = "\\\\[candidate\\\\]"
+pending = "\\\\[pending\\\\]"
+# An HTML index can be counted by its rows, which is the only way the pending
+# total is authoritative: matching the words undercounts, because the phrase
+# appears in the heading and the legend but not once per row. Omitted here
+# because the index above is Markdown, where a selector could never match.
+# Point `index` at an .html page first, then add:
+# selector_pending = "#pending-table tbody tr"
+
+# An evidence chain is not declared by default, because only this project knows
+# where its evidence lives. Declare both keys together — a pattern with no
+# roots cannot be resolved to a path on disk:
+# [blueprints.evidence]
+# pattern = "(exp|research)/[A-Za-z0-9._/-]+"
+# roots = ["exp", "research"]
+"""
+
+_STUB_INDEX = """# Blueprints — what is true now
+
+The one page to read first. Each blueprint below sits at a fixed path and is
+overwritten in place; this index links them and rolls up what is waiting on a
+decision.
+
+| Blueprint | Owning seat | What it answers |
+| --- | --- | --- |
+
+## Waiting on a decision
+
+Nothing yet. Declare blueprints in `[blueprints].files`, mark their claims, and
+`seatkit digest` collects what is pending here.
+
+State marks this project uses: `[verified]`, `[candidate]`, `[pending]`.
+"""
+
+
+@dataclass
+class Enabled:
+    """What `blueprint init` changed, so it can report and be run again.
+
+    Each write is independent and skipped when already present. Refusing
+    outright whenever `[blueprints]` exists would mean a run that wrote the
+    section and then failed could never be finished.
+    """
+
+    config_path: Path
+    # The real paths this run settled on. The caller's Config was loaded
+    # before the section existed, so it cannot report them itself.
+    directory: Path | None = None
+    index_path: Path | None = None
+    section_written: bool = False
+    directory_created: bool = False
+    index_created: bool = False
+    appended: list[Path] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(
+            self.section_written
+            or self.directory_created
+            or self.index_created
+            or self.appended
+        )
+
+
+def _render_section(directory: str, index: str, triggers: tuple[str, ...]) -> str:
+    return (
+        _SECTION_TEMPLATE.replace("__DIR__", directory)
+        .replace("__INDEX__", index)
+        .replace("__TRIGGERS__", ", ".join(f'"{trigger}"' for trigger in triggers))
+    )
+
+
+def _carries_discipline(text: str, target: str) -> bool:
+    """True when this file already has the prose, however it got there."""
+    if presets.DISCIPLINE_MARKER in text:
+        return True
+    # A project initialised by an older seatkit carries the prose under its
+    # original heading, with no marker above it.
+    return any(heading in text for heading in presets.LEGACY_HEADINGS.get(target, ()))
+
+
+def enable(
+    config: Config,
+    *,
+    directory: str | None = None,
+    index: str | None = None,
+) -> Enabled:
+    """Turn blueprints on for this project: section, directory, index, prose.
+
+    Everything is checked before anything is written. That includes parsing the
+    generated section with the real config parser and running
+    `validate_blueprints` on the result, so the template cannot ship a config
+    that seatkit's own checks then reject.
+    """
+    if config.preset not in presets.AVAILABLE:
+        raise BlueprintError(
+            f"preset {config.preset!r} is not one this version ships, so there is no "
+            f"blueprint discipline to install; available: {', '.join(presets.AVAILABLE)}"
+        )
+
+    result = Enabled(config_path=config.path)
+    existing = config.path.read_text(encoding="utf-8")
+
+    # --- preflight, before any write -------------------------------------
+    section = ""
+    if config.blueprints.declared:
+        result.skipped.append(f"[blueprints] is already declared in {config.path}")
+        target_dir: Path | None = config.blueprint_dir()
+        index_name = config.blueprints.index
+    else:
+        directory = directory or Blueprints.dir
+        index = index or _DEFAULT_INDEX
+        if Path(directory).is_absolute():
+            raise BlueprintError(f"--dir must be relative to the project root: {directory!r}")
+        if "/" in index or "\\" in index:
+            raise BlueprintError(
+                f"--index must be a file name inside the blueprint directory, not a path: "
+                f"{index!r}"
+            )
+        section = _render_section(directory, index, config.blueprints.triggers)
+        candidate = existing.rstrip("\n") + "\n" + section
+        try:
+            parsed = blueprints_from_toml(candidate)
+        except Exception as exc:
+            raise BlueprintError(
+                f"the generated [blueprints] section is not valid TOML — this is a bug in "
+                f"seatkit, not in your project: {exc}"
+            ) from exc
+        problems = validate_blueprints(replace(config, blueprints=parsed))
+        if problems:
+            raise BlueprintError(
+                "the generated [blueprints] section does not pass seatkit's own checks — "
+                "this is a bug in seatkit, not in your project: " + "; ".join(problems)
+            )
+        target_dir = config.root / directory
+        index_name = index
+
+    pending_appends: list[tuple[Path, str, str]] = []
+    for target, fragment_name in presets.BLUEPRINT_FRAGMENTS.items():
+        path = config.path.parent / target
+        if not path.is_file():
+            result.skipped.append(
+                f"{target} is not in {config.path.parent}, so there was nothing to append to"
+            )
+            continue
+        text = path.read_text(encoding="utf-8")
+        if _carries_discipline(text, target):
+            result.skipped.append(f"{target} already carries the blueprint discipline")
+            continue
+        pending_appends.append((path, text, presets.read(config.preset, fragment_name)))
+
+    # --- writes ----------------------------------------------------------
+    if section:
+        config.path.write_text(existing.rstrip("\n") + "\n" + section, encoding="utf-8")
+        result.section_written = True
+
+    if target_dir is not None and not target_dir.is_dir():
+        # A declared directory that is not there is a doctor *error*, so
+        # enabling the feature must create it rather than hand the project a
+        # red check for the decision it has just made.
+        target_dir.mkdir(parents=True, exist_ok=True)
+        result.directory_created = True
+
+    result.directory = target_dir
+    if index_name and target_dir is not None:
+        index_path = target_dir / index_name
+        result.index_path = index_path
+        if not index_path.exists():
+            index_path.write_text(_STUB_INDEX, encoding="utf-8")
+            result.index_created = True
+
+    for path, text, fragment in pending_appends:
+        body = text.rstrip("\n") + "\n\n" + presets.DISCIPLINE_MARKER + "\n" + fragment
+        path.write_text(body, encoding="utf-8")
+        result.appended.append(path)
+
+    return result
