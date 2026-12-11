@@ -281,7 +281,7 @@ def cmd_digest(args: argparse.Namespace) -> int:
                 _out(f"  - {item.path}: {item.pending.count} pending{mine}{tail}")
             index = config.blueprint_index()
             if index:
-                _out(f"  the one page to read: {index}")
+                _out(f"  the one page to read: {_index_line(config, index)}")
 
     _out()
     _out(f"last {len(recent)} ledger entries:")
@@ -300,6 +300,19 @@ def cmd_digest(args: argparse.Namespace) -> int:
         _out(f"still unread; the seat acks them with: seatkit digest --seat {seat.id} --ack")
     registry.touch(config, seat.id)
     return 0
+
+
+def _index_line(config: Config, index: Path) -> str:
+    """The index path, with a word when it is not actually a page.
+
+    `blueprint init` refuses an index that is not a file, but a config written
+    by hand can still declare one. Printing such a path bare offers a directory
+    as "the one page to read", which is how this slipped through before.
+    """
+    if index.is_file():
+        return str(index)
+    what = "a directory" if index.is_dir() else "missing"
+    return f"{index} — {what}, not a page; run seatkit doctor"
 
 
 def _blueprint_followup(config: Config, args: argparse.Namespace, reason: str) -> None:
@@ -427,7 +440,8 @@ def cmd_blueprint(args: argparse.Namespace) -> int:
         )
     )
     if config.blueprints.index:
-        _out(f"the one page to read: {config.blueprint_path(config.blueprints.index)}")
+        index = config.blueprint_path(config.blueprints.index)
+        _out(f"the one page to read: {_index_line(config, index)}")
     return 0
 
 

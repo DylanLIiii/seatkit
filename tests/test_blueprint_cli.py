@@ -381,3 +381,22 @@ def test_doctor_fails_when_the_declared_index_is_a_directory(project, capsys):
     out = capsys.readouterr().out
     assert "FAIL blueprint:index" in out
     assert "is a directory" in out
+
+
+def test_list_does_not_offer_a_directory_as_the_page(project, capsys):
+    """The symptom that started this: a hand-edited index, printed bare.
+
+    `blueprint init` refuses such a value now, but a config written by hand can
+    still carry one, and `blueprint list` was happy to present it as the page.
+    """
+    from test_blueprints import _write_project
+
+    config_path = _write_project(project)
+    text = config_path.read_text(encoding="utf-8").replace(
+        'index = "index.html"', 'index = "sub"'
+    )
+    config_path.write_text(text, encoding="utf-8")
+    (project.root / "docs" / "blueprints" / "sub").mkdir()
+    assert main(["--config", str(config_path), "blueprint", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "not a page" in out and "seatkit doctor" in out
