@@ -400,6 +400,82 @@ def test_a_blueprint_absent_from_the_index_is_noticed(bp):
     assert blueprints.index_mentions(bp) == {"thinker.md"}
 
 
+# --- the template `init` ships ---------------------------------------------
+
+
+def _uncomment_blueprints_block(config_text: str) -> str:
+    """Uncomment the [blueprints] template by one level, as a user would.
+
+    A doubly-commented line (`# # key = …`) stays a comment, which is how the
+    template marks a setting that must not be switched on blindly.
+    """
+    lines = config_text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("# [blueprints]"))
+    end = next(i for i, line in enumerate(lines[start:], start) if "One table per seat" in line)
+    out = []
+    for line in lines[start:end]:
+        if line == "#":
+            continue
+        body = line[2:] if line.startswith("# ") else line
+        if body.startswith("#"):
+            continue
+        out.append(body)
+    return "\n".join(out)
+
+
+def test_the_shipped_template_is_a_valid_config_when_uncommented(project, tmp_path):
+    """A template that does not parse is worse than no template.
+
+    This caught a real mistake: the template declared a Markdown index *and* a
+    selector, which can never match, so uncommenting it verbatim produced a
+    config error.
+    """
+    from seatkit import initialise
+
+    for preset in ("research", "engineering"):
+        rendered = initialise.render_config(
+            name="demo", store_path=tmp_path / "store", preset=preset
+        )
+        block = _uncomment_blueprints_block(rendered)
+        assert "[blueprints]" in block and "[blueprints.states]" in block
+        assert "selector_pending" not in block  # stays off: the index is Markdown
+
+        config_path = project.path
+        base = config_path.read_text(encoding="utf-8").split("\n[blueprints]")[0]
+        config_path.write_text(base + "\n" + block + "\n", encoding="utf-8")
+        config = load(config_path)
+        assert config.blueprints.declared is True
+        assert config.blueprints.triggers == (
+            "verdict_changes_default",
+            "release_freeze",
+            "owner_ruling",
+        )
+        assert validate(config) == [], validate(config)
+
+
+def test_a_blank_project_declares_no_blueprints(project, tmp_path):
+    from seatkit import initialise
+
+    rendered = initialise.render_config(
+        name="demo", store_path=tmp_path / "store", preset="research"
+    )
+    # The whole block is commented out, so a fresh project has nothing to check.
+    assert "\n[blueprints]" not in rendered
+    assert "# [blueprints]" in rendered
+
+
+def test_both_presets_teach_the_disciplines(project):
+    from seatkit import presets
+
+    for preset in ("research", "engineering"):
+        instructions = presets.read(preset, "instructions.md")
+        assert "current-state face" in instructions
+        assert "blueprint touch" in instructions
+        assert "--blueprint" in instructions
+        charter = presets.read(preset, "charter.md")
+        assert "## Blueprints" in charter
+
+
 # --- doctor -----------------------------------------------------------------
 
 

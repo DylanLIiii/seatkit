@@ -166,9 +166,12 @@ the machine. seatkit installs no cron entry, no daemon, no watcher. The failure
 mode of a scheduler the operator already watches is visible; the failure mode
 of a tool's own background process is silence.
 
-### Fifteen top-level commands, and a visible edge
+### Sixteen top-level commands, and a visible edge
 
-Command count is a budget: fifteen, all implemented as of milestone 3. While
+Command count is a budget: sixteen, all implemented. `blueprint` is the only
+one added since milestone 3, and the pending roll-up it needed went into
+`digest` rather than becoming a command of its own, which is what a budget is
+for. While
 one was not, it stayed declared, documented as ⏳, and exited 2 with a message
 naming what was missing — rather than being absent (so a script "works" by
 doing nothing) or stubbed to return success. The convention stays for the next
@@ -192,6 +195,44 @@ already has entries needs `--append`. And the registry importer *prints*
 `[seats.*]` blocks instead of editing `seatkit.toml` — the config is the
 human's declaration, and a tool that rewrites it turns a review into a
 surprise.
+
+### A stream and a current-state face are different objects
+
+The ledger and the decision record are a stream: append-only, they grow, and
+reading them means replaying the project. That shape is why they need a budget
+and an archive. It is the wrong shape for the question a human actually
+arrives with — *what is true now, and what is waiting on me* — because
+answering it from a stream means reading all of it and hoping nothing later
+contradicts what you just read.
+
+So a blueprint is a separate object with the opposite properties: a fixed
+path, overwritten in place, bounded by construction. `render` does not cover
+this; its output is a view of the stream. The tool checks the three
+disciplines a machine can check — the declared files exist with no dated or
+versioned copies beside them, each has an owning seat, and every causal
+citation resolves — and `state/blueprints.json` makes a fourth checkable by
+recording a content hash and the last trigger, so an edit made for none of the
+three allowed reasons is visible rather than a matter of trust.
+
+Two choices inside that are worth stating, because both were mistakes first:
+
+**How a mark is recognised is declared, never guessed.** Counting the words in
+the text was tried against a real index page and undercounted by more than
+half: the phrase appears in the heading and the legend, but a table does not
+repeat it once per row, so 17 pending items matched the word 7 times. A number
+that is wrong by half is worse than no number, because it looks like a
+measurement. With a structural anchor (`selector_pending`) the rows themselves
+are counted and the figure is authoritative; without one the regex is a
+fallback and every surface that prints the number says it is indicative.
+
+**An unsupported selector is a config error, not a fallback.** A typo that
+quietly returned zero would read as "nothing is pending", which is the exact
+failure this feature exists to prevent. Only a *valid* selector that matches
+nothing falls back to the regex, and it says so when it does.
+
+The honest limit: none of this can tell whether a blueprint's content is true.
+It keeps the shape honest and shrinks what a human has to read. Someone still
+has to read it.
 
 ## What is deliberately out of scope
 

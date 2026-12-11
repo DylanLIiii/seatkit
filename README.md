@@ -11,10 +11,10 @@ scripts" and the project has a dozen; the prose assumes every host can be woken
 from outside, and half of them cannot. seatkit takes the parts that must hold
 and makes them the only way to write.
 
-> **Status: alpha (milestone 3).** All fifteen commands are implemented and
-> tested: config, ledger, registry, decision queue, host adapters, presets,
-> `doctor`, the assignment loop (`brief` → `report` → `accept`), `msg` and
-> `migrate`. 108 tests cover them. Alpha still means the config schema may
+> **Status: alpha.** All sixteen commands are implemented and tested: config,
+> ledger, registry, decision queue, host adapters, presets, `doctor`, the
+> assignment loop (`brief` → `report` → `accept`), `msg`, `migrate` and
+> `blueprint`. 209 tests cover them. Alpha still means the config schema may
 > change before 1.0.
 
 ## Install
@@ -68,7 +68,7 @@ seatkit migrate --markdown ledger.md --seat train --write
 #   re-runnable: entries already imported from the same source are left alone
 ```
 
-## The eight ideas
+## The nine ideas
 
 **Seats, not sessions.** A seat is a declared role with a scope, a host and a
 reference the host can address. Declarations live in `.seatkit/seatkit.toml`,
@@ -133,6 +133,20 @@ config, and `doctor` runs the smoke check so a host CLI that changed under you
 surfaces as a failure instead of silence. Verified recipes for agent terminals
 and for a chat platform are in [docs/hosts.md](docs/hosts.md).
 
+**A stream is not a current-state face.** The ledger and the decision record
+only ever grow, so answering "what is true now, and what is waiting on me"
+means replaying them. A *blueprint* is the other shape: one document per area,
+at a fixed path, overwritten in place, which is what a human reads instead.
+seatkit checks the parts a machine can check — the declared files exist with no
+dated or `-v2` copies beside them, each has an owning seat, every causal
+citation resolves to a real path — and records a content hash plus the last
+trigger, so a document edited for none of the three allowed reasons shows up
+in `doctor` instead of being a matter of trust. How a state mark is recognised
+is declared in config, never guessed: counting the words undercounted a real
+page by more than half, so with a structural anchor the rows are counted and
+the number is authoritative, and without one every surface that prints it says
+it is indicative.
+
 And one non-feature: **seatkit never leaves a resident process behind.**
 Anything periodic is an idempotent command (`doctor`, `digest`) that the
 machine's own scheduler calls. A coordinator process that quietly dies takes
@@ -150,7 +164,8 @@ the coordination with it.
 | `archive` | ✅ | move older entries out, leaving an index entry |
 | `decide` | ✅ | `ask` / `resolve` / `list` the decision queue |
 | `ring` | ✅ | wake a seat, or leave it a pull command |
-| `digest` | ✅ | a seat's inbox, open decisions and recent entries (`--ack` to mark read) |
+| `digest` | ✅ | a seat's inbox, open decisions, blueprints waiting on a call, recent entries (`--ack` to mark read) |
+| `blueprint` | ✅ | `list` / `touch` the current-state documents and what they are waiting on |
 | `preset` | ✅ | show the shipped setup presets |
 | `brief` | ✅ | `new` / `list` / `show` / `cancel`; mandatory report path and checks |
 | `report` | ✅ | seat deliverable, refused if a required field is missing |

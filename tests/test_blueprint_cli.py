@@ -1,0 +1,187 @@
+"""The blueprint command, doctor's warn line, and the accept/decide coupling.
+
+These go through `main()` on purpose: the coupling's whole point is that it is
+a flag and never a prompt, and that is a property of the command surface.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from seatkit import assignments, blueprints, decisions, load
+from seatkit.cli import main
+
+# pytest puts the tests directory on sys.path (there is no __init__.py), so the
+# shared project layout is importable by module name.
+from test_blueprints import _write_project
+
+
+@pytest.fixture()
+def bp_config(project):
+    return load(_write_project(project))
+
+
+@pytest.fixture()
+def cfg(bp_config):
+    """The --config argument the CLI needs, as a string."""
+    return str(bp_config.path)
+
+
+def test_blueprint_list_names_every_declared_file(cfg, capsys):
+    assert main(["--config", cfg, "blueprint", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "thinker.md" in out and "talker.md" in out
+    assert "alpha" in out  # the owning seat
+    assert "pending" in out
+
+
+def test_blueprint_list_json_is_machine_readable(cfg, capsys):
+    import json
+
+    assert main(["--config", cfg, "blueprint", "list", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [item["path"] for item in data["blueprints"]] == ["thinker.md", "talker.md"]
+    assert data["index"] == "index.html"
+    assert data["blueprints"][0]["owners"] == ["alpha"]
+
+
+def test_blueprint_list_says_when_a_count_is_indicative(cfg, capsys):
+    assert main(["--config", cfg, "blueprint", "list"]) == 0
+    assert "indicative" in capsys.readouterr().out
+
+
+def test_blueprint_touch_records_the_trigger_and_logs_it(cfg, bp_config, capsys):
+    assert main(
+        ["--config", cfg, "blueprint", "touch", "thinker.md", "--trigger", "release_freeze",
+         "--by", "alpha"]
+    ) == 0
+    assert "release_freeze" in capsys.readouterr().out
+    assert blueprints.read_state(bp_config)["thinker.md"]["last_trigger"] == "release_freeze"
+
+
+def test_blueprint_touch_rejects_an_unknown_trigger(cfg, capsys):
+    assert main(
+        ["--config", cfg, "blueprint", "touch", "thinker.md", "--trigger", "whatever"]
+    ) == 1
+    assert "unknown trigger" in capsys.readouterr().err
+
+
+def test_blueprint_touch_rejects_an_undeclared_file(cfg, capsys):
+    assert main(
+        ["--config", cfg, "blueprint", "touch", "nope.md", "--trigger", "owner_ruling"]
+    ) == 1
+    assert "not a declared blueprint" in capsys.readouterr().err
+
+
+def test_blueprint_on_a_project_without_the_section_says_so(project, capsys):
+    """Exit 2: nothing is wrong, there is simply nothing to show."""
+    assert main(["--config", str(project.path), "blueprint", "list"]) == 2
+    assert "no [blueprints] section" in capsys.readouterr().out
+
+
+# --- doctor output ----------------------------------------------------------
+
+
+def test_doctor_prints_warn_and_still_exits_zero(cfg, bp_config, capsys):
+    (bp_config.root / "exp" / "EXP-missing").mkdir(parents=True)
+    (bp_config.root / "exp" / "EXP-missing" / "report.md").write_text("ok", encoding="utf-8")
+    bp_config.blueprint_path("talker.md").write_text("no state mark", encoding="utf-8")
+
+    assert main(["--config", cfg, "doctor", "--skip-smoke"]) == 0
+    out = capsys.readouterr().out
+    assert "warn blueprint:states" in out
+    assert "warning" in out.splitlines()[-1]
+
+
+def test_doctor_json_carries_severity_and_a_warning_count(cfg, capsys):
+    import json
+
+    main(["--config", cfg, "doctor", "--skip-smoke", "--json"])
+    data = json.loads(capsys.readouterr().out)
+    severities = {check["name"]: check["severity"] for check in data["checks"]}
+    assert severities["blueprint:states"] == "warn"
+    assert severities["blueprint:files"] == "error"
+    assert severities["config"] == "error"
+    assert isinstance(data["warnings"], int)
+
+
+def test_a_broken_citation_fails_doctor(cfg, capsys):
+    assert main(["--config", cfg, "doctor", "--skip-smoke"]) == 1
+    assert "FAIL blueprint:evidence" in capsys.readouterr().out
+
+
+# --- the coupling: accept and decide resolve --------------------------------
+
+
+def _brief_and_report(cfg: str, capsys) -> str:
+    """Hand out a brief and deliver it, so `accept` has something to accept.
+
+    The id comes from the store rather than from parsed output: a brief id is
+    an opaque hex string, and a test that scrapes it from stdout breaks the
+    moment the wording changes.
+    """
+    config = load(Path(cfg))
+    main(["--config", cfg, "brief", "new", "A thing", "--seat", "alpha", "--body", "do it"])
+    brief_id = assignments.listing(config)[-1]["id"]
+    fields = [f"--field={name}=x" for name in config.report.required]
+    main(["--config", cfg, "report", brief_id, *fields])
+    capsys.readouterr()
+    return brief_id
+
+
+def test_accept_reminds_about_blueprints_without_prompting(cfg, capsys):
+    brief_id = _brief_and_report(cfg, capsys)
+    assert main(["--config", cfg, "accept", brief_id]) == 0
+    out = capsys.readouterr().out
+    assert "--blueprint" in out  # a reminder, not a question
+
+
+def test_accept_with_blueprint_flags_it_for_refresh(cfg, bp_config, capsys):
+    brief_id = _brief_and_report(cfg, capsys)
+    assert main(["--config", cfg, "accept", brief_id, "--blueprint", "thinker.md"]) == 0
+    assert "flagged for update" in capsys.readouterr().out
+    statuses = {item.path: item for item in blueprints.status(bp_config)}
+    assert statuses["thinker.md"].needs_refresh
+
+
+def test_accept_with_no_blueprint_stays_quiet(cfg, capsys):
+    brief_id = _brief_and_report(cfg, capsys)
+    assert main(["--config", cfg, "accept", brief_id, "--no-blueprint"]) == 0
+    assert "--blueprint" not in capsys.readouterr().out
+
+
+def test_decide_resolve_flags_the_named_blueprint(cfg, bp_config, capsys):
+    main(["--config", cfg, "decide", "ask", "which route?", "--owner", "alpha",
+          "--option", "a", "--option", "b", "--default", "a"])
+    capsys.readouterr()
+    decision_id = decisions.open_items(bp_config)[0]["id"]
+    assert main(
+        ["--config", cfg, "decide", "resolve", decision_id, "--answer", "b", "--by", "alpha",
+         "--blueprint", "talker.md"]
+    ) == 0
+    assert "flagged for update" in capsys.readouterr().out
+    statuses = {item.path: item for item in blueprints.status(bp_config)}
+    assert statuses["talker.md"].needs_refresh
+
+
+def test_the_coupling_is_silent_on_a_project_without_blueprints(project, capsys):
+    cfg = str(project.path)
+    brief_id = _brief_and_report(cfg, capsys)
+    assert main(["--config", cfg, "accept", brief_id]) == 0
+    assert "blueprint" not in capsys.readouterr().out.lower()
+
+
+def test_a_flagged_blueprint_shows_in_the_seats_digest(cfg, bp_config, capsys):
+    blueprints.mark_refresh(bp_config, ["thinker.md"], "decision d-1 resolved")
+    assert main(["--config", cfg, "digest", "--seat", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert "blueprints waiting on a decision" in out
+    assert "thinker.md" in out and "needs refresh" in out
+    assert "← yours" in out  # alpha owns it
+
+
+def test_the_digest_is_unchanged_without_blueprints(project, capsys):
+    assert main(["--config", str(project.path), "digest", "--seat", "alpha"]) == 0
+    assert "blueprints waiting" not in capsys.readouterr().out
