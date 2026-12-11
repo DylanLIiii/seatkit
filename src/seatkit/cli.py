@@ -184,6 +184,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
         return 0
 
     if args.decide_command == "resolve":
+        blueprints.ensure_declared(config, list(args.blueprint or ()))
         record = decisions_mod.resolve(config, args.id, answer=args.answer, by=args.by)
         _out(f"{record['id']} resolved: {record['answer']}")
         _blueprint_followup(config, args, f"decision {record['id']} resolved")
@@ -243,30 +244,41 @@ def cmd_digest(args: argparse.Namespace) -> int:
     for item in open_for_seat:
         _out(f"  - {item['id']} expires {item.get('expires_at')}: {item['question']}")
     if config.blueprints.declared and config.blueprints.files:
-        statuses = blueprints.status(config)
-        total, exact = blueprints.total_pending(statuses)
-        _out()
-        _out(
-            f"blueprints waiting on a decision ({total}"
-            + ("" if exact else " indicative")
-            + "):"
-        )
-        for item in statuses:
-            if not item.pending.count and not item.needs_refresh and item.exists:
-                continue
-            mine = " ← yours" if seat.id in item.owners else ""
-            notes = []
-            if not item.exists:
-                notes.append("MISSING")
-            if item.needs_refresh:
-                notes.append("needs refresh")
-            if item.pending.source == "regex":
-                notes.append("count is indicative")
-            tail = f" [{'; '.join(notes)}]" if notes else ""
-            _out(f"  - {item.path}: {item.pending.count} pending{mine}{tail}")
-        index = config.blueprint_index()
-        if index:
-            _out(f"  the one page to read: {index}")
+        # A digest is what a scheduler runs for a seat. A malformed
+        # [blueprints] must not cost the seat its inbox and its decisions, so
+        # this section degrades to one line instead of raising.
+        try:
+            statuses = blueprints.status(config)
+            pending = blueprints.roll_up(config, statuses)
+        except BlueprintError as exc:
+            _out()
+            _out(f"blueprints: cannot be read — {exc}")
+            statuses = []
+            pending = None
+        if pending is not None:
+            flagged = [item for item in statuses if item.needs_refresh]
+            _out()
+            _out(
+                f"blueprints: {pending.count} pending"
+                + ("" if pending.authoritative else " (indicative)")
+                + (f", {len(flagged)} flagged for update" if flagged else "")
+            )
+            for item in statuses:
+                if not item.pending.count and not item.needs_refresh and item.exists:
+                    continue
+                mine = " ← yours" if seat.id in item.owners else ""
+                notes = []
+                if not item.exists:
+                    notes.append("MISSING")
+                if item.needs_refresh:
+                    notes.append("needs refresh: " + "; ".join(item.needs_refresh))
+                if item.pending.source == "regex":
+                    notes.append("count is indicative")
+                tail = f" [{'; '.join(notes)}]" if notes else ""
+                _out(f"  - {item.path}: {item.pending.count} pending{mine}{tail}")
+            index = config.blueprint_index()
+            if index:
+                _out(f"  the one page to read: {index}")
 
     _out()
     _out(f"last {len(recent)} ledger entries:")
@@ -348,7 +360,7 @@ def cmd_blueprint(args: argparse.Namespace) -> int:
         )
         return 0
 
-    total, exact = blueprints.total_pending(statuses)
+    pending = blueprints.roll_up(config, statuses)
     _out(f"# {config.name} — blueprints in {config.blueprints.dir}")
     _out()
     for item in statuses:
@@ -363,13 +375,23 @@ def cmd_blueprint(args: argparse.Namespace) -> int:
             flags.append("no baseline")
         if item.broken_citations:
             flags.append(f"{len(item.broken_citations)} broken citation(s)")
+        # Say so per row: these are prose matches, so they will not add up to
+        # an index roll-up, and a reader comparing the two deserves to know
+        # which number to trust.
+        if item.exists and not item.pending.authoritative:
+            flags.append("count is a prose match")
         suffix = f"  [{'; '.join(flags)}]" if flags else ""
         owners = ", ".join(item.owners) or "(nobody)"
         _out(f"  {item.path}  — {owners}  {item.pending.count} pending{suffix}")
     _out()
     _out(
-        f"{total} pending in total"
-        + ("" if exact else " (indicative: not every count has a structural anchor)")
+        f"{pending.count} pending in total"
+        + (
+            f" — {pending.detail}"
+            if pending.authoritative
+            else " (indicative: no structural anchor to count; the per-document"
+            " figures above are prose matches)"
+        )
     )
     if config.blueprints.index:
         _out(f"the one page to read: {config.blueprint_path(config.blueprints.index)}")
@@ -523,6 +545,9 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 def cmd_accept(args: argparse.Namespace) -> int:
     config = _load(args)
+    # Before the verdict is written: a typo here must not leave the brief
+    # accepted and the command failed.
+    blueprints.ensure_declared(config, list(args.blueprint or ()))
     outcome = assignments.accept(
         config,
         args.id,

@@ -47,8 +47,23 @@ def test_blueprint_list_json_is_machine_readable(cfg, capsys):
     assert data["blueprints"][0]["owners"] == ["alpha"]
 
 
-def test_blueprint_list_says_when_a_count_is_indicative(cfg, capsys):
+def test_blueprint_list_reports_the_index_roll_up(cfg, capsys):
     assert main(["--config", cfg, "blueprint", "list"]) == 0
+    out = capsys.readouterr().out
+    # 2 from the index's own table, not 3 from summing the two documents.
+    assert "2 pending in total" in out
+    assert "counted on the index" in out
+
+
+def test_blueprint_list_says_indicative_without_an_anchor(project, capsys):
+    config_path = _write_project(project)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        .replace('index = "index.html"', "")
+        .replace('selector_pending = "#pending-table tbody tr"', ""),
+        encoding="utf-8",
+    )
+    assert main(["--config", str(config_path), "blueprint", "list"]) == 0
     assert "indicative" in capsys.readouterr().out
 
 
@@ -177,7 +192,7 @@ def test_a_flagged_blueprint_shows_in_the_seats_digest(cfg, bp_config, capsys):
     blueprints.mark_refresh(bp_config, ["architecture.md"], "decision d-1 resolved")
     assert main(["--config", cfg, "digest", "--seat", "alpha"]) == 0
     out = capsys.readouterr().out
-    assert "blueprints waiting on a decision" in out
+    assert "blueprints:" in out and "flagged for update" in out
     assert "architecture.md" in out and "needs refresh" in out
     assert "← yours" in out  # alpha owns it
 
@@ -185,3 +200,58 @@ def test_a_flagged_blueprint_shows_in_the_seats_digest(cfg, bp_config, capsys):
 def test_the_digest_is_unchanged_without_blueprints(project, capsys):
     assert main(["--config", str(project.path), "digest", "--seat", "alpha"]) == 0
     assert "blueprints waiting" not in capsys.readouterr().out
+
+
+def test_a_bad_blueprint_path_is_refused_before_the_brief_is_accepted(cfg, capsys):
+    """The irreversible half must not happen when the flag is wrong.
+
+    Without the pre-flight the verdict was written first, so a typo left the
+    brief accepted *and* the command failed — and the retry was refused
+    because the brief was already accepted.
+    """
+    brief_id = _brief_and_report(cfg, capsys)
+    assert main(["--config", cfg, "accept", brief_id, "--blueprint", "typo.md"]) == 1
+    assert "not declared blueprints" in capsys.readouterr().err
+
+    config = load(Path(cfg))
+    brief = next(b for b in assignments.listing(config) if b["id"] == brief_id)
+    assert brief["status"] == "reported"  # still acceptable
+
+    # and the correct call still works
+    assert main(["--config", cfg, "accept", brief_id, "--blueprint", "architecture.md"]) == 0
+    assert "flagged for update" in capsys.readouterr().out
+
+
+def test_a_bad_blueprint_path_is_refused_before_a_decision_is_resolved(cfg, bp_config, capsys):
+    main(["--config", cfg, "decide", "ask", "which?", "--owner", "alpha", "--default", "a"])
+    capsys.readouterr()
+    decision_id = decisions.open_items(bp_config)[0]["id"]
+    assert main(
+        ["--config", cfg, "decide", "resolve", decision_id, "--answer", "b", "--by", "alpha",
+         "--blueprint", "typo.md"]
+    ) == 1
+    assert "not declared blueprints" in capsys.readouterr().err
+    # the decision is still open, so it can be resolved properly
+    assert [item["id"] for item in decisions.open_items(bp_config)] == [decision_id]
+
+
+def test_the_flag_without_a_blueprints_section_is_refused(project, capsys):
+    cfg_plain = str(project.path)
+    brief_id = _brief_and_report(cfg_plain, capsys)
+    assert main(["--config", cfg_plain, "accept", brief_id, "--blueprint", "x.md"]) == 1
+    assert "declares no [blueprints]" in capsys.readouterr().err
+
+
+def test_a_broken_blueprints_config_does_not_cost_the_seat_its_digest(project, capsys):
+    """A scheduler runs digest; one bad key must not hide the inbox."""
+    config_path = _write_project(project)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            '"#pending-table tbody tr"', '"#pending-table > tbody > tr"'
+        ),
+        encoding="utf-8",
+    )
+    assert main(["--config", str(config_path), "digest", "--seat", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert "cannot be read" in out
+    assert "inbox" in out and "open decisions you own" in out

@@ -250,12 +250,16 @@ def _blueprint_checks(config: Config, report: Report) -> None:
     # --- errors ---
 
     missing = [item.path for item in statuses if not item.exists]
-    total_pending, exact = blueprints.total_pending(statuses)
+    pending = blueprints.roll_up(config, statuses)
     report.add(
         "blueprint:files",
         not missing,
-        f"{len(statuses)} declared, {total_pending} pending"
-        + ("" if exact else " (indicative: not every count has a structural anchor)")
+        f"{len(statuses)} declared, {pending.count} pending"
+        + (
+            f" ({pending.detail})"
+            if pending.authoritative
+            else " (indicative: no structural anchor to count)"
+        )
         + (f"; missing: {', '.join(missing)}" if missing else ""),
         hint="a declared blueprint must exist, or stop declaring it" if missing else None,
     )

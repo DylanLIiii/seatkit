@@ -257,7 +257,12 @@ def broken_citations(config: Config, cited: tuple[str, ...]) -> tuple[str, ...]:
         # the path. A URL is somebody else's to keep alive, so it is skipped.
         if citation.startswith(("http://", "https://", "//")):
             continue
-        bare = citation.split("#", 1)[0].split("?", 1)[0].rstrip(":").rstrip("/")
+        bare = citation.split("#", 1)[0].split("?", 1)[0]
+        # A citation sits in a sentence, so it collects the sentence's
+        # punctuation: "…see exp/EXP-1/report.md." No path ends in any of
+        # these, and leaving them on would report a working citation as broken,
+        # which is the kind of false alarm that gets a check switched off.
+        bare = bare.rstrip(".,;:!?)]}'\"<>|").rstrip("/")
         if not bare:
             continue
         if not any(bare == root or bare.startswith(f"{root}/") for root in roots):
@@ -362,14 +367,79 @@ def status(config: Config) -> list[Status]:
     return out
 
 
-def total_pending(statuses: list[Status]) -> tuple[int, bool]:
-    """The roll-up for the human, and whether every number behind it is authoritative."""
+def index_pending(config: Config) -> Pending | None:
+    """The roll-up the index page states itself, when it can be counted exactly.
+
+    This is the normal shape, and getting it wrong is easy: the structural
+    anchor usually lives on the *index*, which aggregates every area, while the
+    per-area documents carry only prose marks. Counting each document and
+    adding up then misses the anchor entirely — on a real six-document set the
+    per-document word counts summed to 12 where the index's own table had 17
+    rows. So when the index can be counted, its number is the answer and the
+    per-document figures are only a breakdown.
+
+    Returns None when there is no authority to claim: no selector, no index, a
+    Markdown index, or a selector that matches nothing there.
+    """
+    selector = config.blueprints.states.selector_pending
+    if not selector:
+        return None
+    index = config.blueprint_index()
+    if index is None or not index.is_file():
+        return None
+    if index.suffix.lower() not in HTML_SUFFIXES:
+        return None
+    try:
+        found = selector_count(index.read_text(encoding="utf-8", errors="replace"), selector)
+    except SelectorError as exc:  # pragma: no cover - validate() rejects these first
+        raise BlueprintError(
+            f"[blueprints.states].selector_pending is not usable: {exc}"
+        ) from exc
+    if not found:
+        return None
+    return Pending(found, "selector", f"counted on the index ({selector})")
+
+
+def roll_up(config: Config, statuses: list[Status]) -> Pending:
+    """The one number a human should see, and how it was arrived at."""
+    from_index = index_pending(config)
+    if from_index is not None:
+        return from_index
     total = sum(item.pending.count for item in statuses)
-    exact = all(item.pending.authoritative for item in statuses if item.exists)
-    return total, exact
+    exact = bool(statuses) and all(
+        item.pending.authoritative for item in statuses if item.exists
+    )
+    return Pending(
+        total,
+        "selector" if exact else "regex",
+        "summed from each blueprint",
+    )
 
 
 # --- writing ----------------------------------------------------------------
+
+
+def ensure_declared(config: Config, paths: list[str]) -> None:
+    """Reject unknown blueprint paths *before* the caller does anything it cannot undo.
+
+    `accept` and `decide resolve` record a verdict and then flag a blueprint.
+    Checking the paths only at the flagging step means a typo fails after the
+    verdict is already written, and the retry is refused because the brief is
+    already accepted. So the check belongs before the irreversible half.
+    """
+    if not paths:
+        return
+    if not config.blueprints.declared:
+        raise BlueprintError(
+            "--blueprint was given but this project declares no [blueprints] section"
+        )
+    known = {entry.path for entry in config.blueprints.files}
+    unknown = [path for path in paths if path not in known]
+    if unknown:
+        raise BlueprintError(
+            f"not declared blueprints: {', '.join(unknown)}; "
+            f"declared: {', '.join(sorted(known)) or '(none)'}"
+        )
 
 
 def touch(config: Config, path: str, *, trigger: str, by: str | None = None) -> dict[str, Any]:

@@ -226,11 +226,47 @@ def test_a_valid_selector_matching_nothing_falls_back_to_the_regex(project):
     assert "matched nothing" in pending.detail
 
 
-def test_total_pending_is_flagged_inexact_when_any_count_is_a_fallback(bp):
+def test_the_roll_up_comes_from_the_index_not_the_sum(bp):
+    """The bug this guards against, found on a real six-document set.
+
+    The structural anchor lives on the index, which aggregates every area; the
+    per-area documents carry only prose marks. Summing the documents misses
+    the anchor entirely — on the real set that gave 12 where the index's own
+    table had 17 rows.
+    """
     statuses = blueprints.status(bp)
-    total, exact = blueprints.total_pending(statuses)
-    assert total == 3  # architecture 1 + interfaces 2, both by regex
-    assert exact is False
+    per_file = sum(item.pending.count for item in statuses)
+    assert per_file == 3  # architecture 1 + interfaces 2, both by regex
+
+    pending = blueprints.roll_up(bp, statuses)
+    assert pending.count == 2  # the index's own table
+    assert pending.source == "selector" and pending.authoritative
+    assert "index" in pending.detail
+
+
+def test_the_roll_up_falls_back_to_summing_without_an_html_index(project):
+    config_path = _write_project(project)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace('index = "index.html"', ""),
+        encoding="utf-8",
+    )
+    config = load(config_path)
+    pending = blueprints.roll_up(config, blueprints.status(config))
+    assert pending.count == 3
+    assert not pending.authoritative
+    assert "summed" in pending.detail
+
+
+def test_index_pending_claims_nothing_when_it_cannot_count(project):
+    config_path = _write_project(project)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            '"#pending-table tbody tr"', '"#absent-table tbody tr"'
+        ),
+        encoding="utf-8",
+    )
+    config = load(config_path)
+    assert blueprints.index_pending(config) is None
 
 
 # --- shadow copies ----------------------------------------------------------
@@ -302,6 +338,42 @@ def test_a_citation_pointing_nowhere_is_broken(bp):
 
 def test_an_anchor_is_stripped_before_resolving(bp):
     assert blueprints.broken_citations(bp, ("exp/EXP-1/report.md#section",)) == ()
+
+
+@pytest.mark.parametrize("tail", [".", ",", ";", ")", "].", "'", '"'])
+def test_sentence_punctuation_does_not_make_a_citation_look_broken(bp, tail):
+    """A citation sits in a sentence and collects its punctuation."""
+    assert blueprints.broken_citations(bp, (f"exp/EXP-1/report.md{tail}",)) == ()
+
+
+def test_a_citation_in_running_prose_still_resolves(bp):
+    bp.blueprint_path("architecture.md").write_text(
+        "[verified] it holds, see exp/EXP-1/report.md. Next question below.\n",
+        encoding="utf-8",
+    )
+    statuses = {item.path: item for item in blueprints.status(bp)}
+    assert statuses["architecture.md"].broken_citations == ()
+
+
+# --- the pre-flight on --blueprint -----------------------------------------
+
+
+def test_ensure_declared_accepts_known_paths(bp):
+    blueprints.ensure_declared(bp, ["architecture.md"])  # no raise
+
+
+def test_ensure_declared_rejects_an_unknown_path(bp):
+    with pytest.raises(BlueprintError, match="not declared blueprints"):
+        blueprints.ensure_declared(bp, ["architecture.md", "nope.md"])
+
+
+def test_ensure_declared_rejects_the_flag_without_a_section(project):
+    with pytest.raises(BlueprintError, match="declares no \\[blueprints\\]"):
+        blueprints.ensure_declared(project, ["anything.md"])
+
+
+def test_ensure_declared_is_a_no_op_without_paths(project):
+    blueprints.ensure_declared(project, [])  # no raise even with no section
 
 
 def test_a_url_is_not_ours_to_keep_alive(bp):
