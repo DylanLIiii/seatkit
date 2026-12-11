@@ -38,6 +38,7 @@ from typing import Any
 
 from . import presets, store
 from .config import (
+    CONFIG_NAME,
     HTML_SUFFIXES,
     Blueprint,
     Blueprints,
@@ -604,6 +605,25 @@ class Enabled:
         )
 
 
+def _check_writable_name(flag: str, value: str) -> None:
+    """Refuse what would break the generated TOML, and blame the right party.
+
+    A quote or a backslash in the value would produce a section that does not
+    parse, and the parse failure downstream reports itself as a bug in seatkit.
+    It is not: it is this input, so it is refused here, by name.
+    """
+    if not value.strip():
+        raise BlueprintError(f"{flag} cannot be empty")
+    bad = {character for character in '"\\' if character in value}
+    bad |= {character for character in value if ord(character) < 0x20}
+    if bad:
+        shown = ", ".join(sorted(repr(character) for character in bad))
+        raise BlueprintError(
+            f"{flag} cannot contain {shown}: the value goes into a TOML string in "
+            f"{CONFIG_NAME}, and those characters would not survive it"
+        )
+
+
 def _render_section(directory: str, index: str, triggers: tuple[str, ...]) -> str:
     return (
         _SECTION_TEMPLATE.replace("__DIR__", directory)
@@ -647,17 +667,35 @@ def enable(
     section = ""
     if config.blueprints.declared:
         result.skipped.append(f"[blueprints] is already declared in {config.path}")
+        if directory or index:
+            # Saying nothing here would let someone believe they had moved the
+            # directory. Changing a declared layout is an edit to the config,
+            # not a re-run of this command.
+            result.skipped.append(
+                f"--dir/--index were ignored; the declared layout stands: "
+                f"dir={config.blueprints.dir!r}, index={config.blueprints.index!r}"
+            )
         target_dir: Path | None = config.blueprint_dir()
         index_name = config.blueprints.index
     else:
         directory = directory or Blueprints.dir
         index = index or _DEFAULT_INDEX
+        _check_writable_name("--dir", directory)
+        _check_writable_name("--index", index)
         if Path(directory).is_absolute():
             raise BlueprintError(f"--dir must be relative to the project root: {directory!r}")
         if "/" in index or "\\" in index:
             raise BlueprintError(
                 f"--index must be a file name inside the blueprint directory, not a path: "
                 f"{index!r}"
+            )
+        # `../elsewhere` passes the "is it relative" test and still leaves the
+        # project. Resolve it and insist it stays inside.
+        resolved = (config.root / directory).resolve()
+        if not resolved.is_relative_to(config.root.resolve()):
+            raise BlueprintError(
+                f"--dir must stay inside the project at {config.root}: {directory!r} "
+                f"resolves to {resolved}"
             )
         section = _render_section(directory, index, config.blueprints.triggers)
         candidate = existing.rstrip("\n") + "\n" + section
@@ -707,9 +745,17 @@ def enable(
     if index_name and target_dir is not None:
         index_path = target_dir / index_name
         result.index_path = index_path
-        if not index_path.exists():
+        if index_path.is_dir():
+            # Nothing to write and nothing to overwrite. Say so rather than
+            # leaving a declared index that is not a page.
+            result.skipped.append(
+                f"{index_path} is a directory, so no index page was written there"
+            )
+        elif not index_path.exists():
             index_path.write_text(_STUB_INDEX, encoding="utf-8")
             result.index_created = True
+        else:
+            result.skipped.append(f"{index_path} already exists, left as it is")
 
     for path, text, fragment in pending_appends:
         body = text.rstrip("\n") + "\n\n" + presets.DISCIPLINE_MARKER + "\n" + fragment

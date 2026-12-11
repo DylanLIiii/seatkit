@@ -792,3 +792,85 @@ def test_require_evidence_flags_a_blueprint_that_cites_nothing(project):
     config.blueprint_path("interfaces.md").write_text("[pending] no evidence here", encoding="utf-8")
     check = _checks(config)["blueprint:evidence"]
     assert check.failed and "cites nothing" in check.detail
+
+
+# --- what `blueprint init` refuses, and who it blames ----------------------
+
+
+@pytest.mark.parametrize("value", ['has"quote', "back\\slash", "bell\x07"])
+def test_a_name_that_would_break_the_toml_is_refused_by_name(project, value):
+    """The value lands in a TOML string. Refuse it here, as this input's fault,
+    rather than letting the parse fail downstream and report itself as a bug in
+    seatkit."""
+    from seatkit import blueprints as bp
+
+    with pytest.raises(BlueprintError, match="--dir cannot"):
+        bp.enable(load(project.path), directory=value)
+    with pytest.raises(BlueprintError, match="--index cannot"):
+        bp.enable(load(project.path), index=value)
+    assert load(project.path).blueprints.declared is False
+
+
+def test_a_dir_that_climbs_out_of_the_project_is_refused(project):
+    """`../elsewhere` is relative and still leaves the project."""
+    from seatkit import blueprints as bp
+
+    with pytest.raises(BlueprintError, match="must stay inside the project"):
+        bp.enable(load(project.path), directory="../outside")
+    assert load(project.path).blueprints.declared is False
+    assert not (project.root.parent / "outside").exists()
+
+
+def test_an_empty_name_is_refused(project):
+    from seatkit import blueprints as bp
+
+    with pytest.raises(BlueprintError, match="cannot be empty"):
+        bp.enable(load(project.path), directory="   ")
+
+
+def test_dir_and_index_are_reported_as_ignored_once_declared(project):
+    """Silence here would read as "your new directory was applied"."""
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    again = bp.enable(load(project.path), directory="docs/elsewhere", index="other.md")
+    assert any("were ignored" in note for note in again.skipped)
+    assert load(project.path).blueprints.dir == "docs/blueprints"
+    assert not (project.root / "docs" / "elsewhere").exists()
+
+
+def test_an_existing_index_is_never_overwritten(project):
+    from seatkit import blueprints as bp
+
+    (project.root / "docs" / "blueprints").mkdir(parents=True)
+    index = project.root / "docs" / "blueprints" / "index.md"
+    index.write_text("# mine\n", encoding="utf-8")
+    result = bp.enable(load(project.path))
+    assert result.index_created is False
+    assert index.read_text(encoding="utf-8") == "# mine\n"
+    assert any("already exists" in note for note in result.skipped)
+
+
+def test_an_index_that_is_a_directory_is_reported(project):
+    from seatkit import blueprints as bp
+
+    (project.root / "docs" / "blueprints" / "index.md").mkdir(parents=True)
+    result = bp.enable(load(project.path))
+    assert result.index_created is False
+    assert any("is a directory" in note for note in result.skipped)
+    # The rest of the run still happened.
+    assert result.section_written is True
+
+
+def test_the_stub_index_is_not_mistaken_for_a_pending_item(project):
+    """The stub names the state marks, including `[pending]`, as a legend.
+
+    A legend that counts as a pending item would mean every freshly enabled
+    project starts out owing its owner a decision it never made.
+    """
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    config = load(project.path)
+    # The index is not a declared blueprint, so it is not counted at all.
+    assert bp.roll_up(config, bp.status(config)).count == 0
