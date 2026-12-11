@@ -14,15 +14,15 @@ INDEX_HTML = """<!doctype html><html><body>
 <table id="pending-table">
   <thead><tr><th>domain</th></tr></thead>
   <tbody>
-    <tr><td>a — see <a href="thinker.md">thinker.md</a></td>
+    <tr><td>a — see <a href="architecture.md">architecture.md</a></td>
     <tr><td>b</td>
   </tbody>
 </table>
-<a href="talker.md">talker.md</a>
+<a href="interfaces.md">interfaces.md</a>
 </body></html>
 """
 
-THINKER = """# Thinker
+ARCHITECTURE = """# Architecture
 
 [verified] the training route is Route A.
 [pending] whether phase 0 starts now.
@@ -34,7 +34,7 @@ graph TD; A-->B;
 ```
 """
 
-TALKER = """# Talker
+INTERFACES = """# Interfaces
 
 [pending] duplex staging.
 [pending] barge-in threshold.
@@ -48,14 +48,14 @@ def _write_project(project, *, extra: str = "", files: str | None = None) -> Pat
     directory = root / "docs" / "blueprints"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "index.html").write_text(INDEX_HTML, encoding="utf-8")
-    (directory / "thinker.md").write_text(THINKER, encoding="utf-8")
-    (directory / "talker.md").write_text(TALKER, encoding="utf-8")
+    (directory / "architecture.md").write_text(ARCHITECTURE, encoding="utf-8")
+    (directory / "interfaces.md").write_text(INTERFACES, encoding="utf-8")
     (root / "exp" / "EXP-1").mkdir(parents=True, exist_ok=True)
     (root / "exp" / "EXP-1" / "report.md").write_text("done", encoding="utf-8")
 
     declared = files if files is not None else (
-        '  { path = "thinker.md", owners = ["alpha"] },\n'
-        '  { path = "talker.md", owners = ["alpha"] },\n'
+        '  { path = "architecture.md", owners = ["alpha"] },\n'
+        '  { path = "interfaces.md", owners = ["alpha"] },\n'
     )
     section = f"""
 [blueprints]
@@ -101,7 +101,7 @@ def test_absent_section_means_every_blueprint_check_is_off(project):
 
 def test_declared_section_parses(bp):
     assert bp.blueprints.declared is True
-    assert [entry.path for entry in bp.blueprints.files] == ["thinker.md", "talker.md"]
+    assert [entry.path for entry in bp.blueprints.files] == ["architecture.md", "interfaces.md"]
     assert bp.blueprints.files[0].owners == ("alpha",)
     assert bp.blueprints.states.selector_pending == "#pending-table tbody tr"
     assert bp.blueprints.triggers == (
@@ -130,9 +130,9 @@ def test_duplicate_and_unowned_declarations_are_config_problems(project):
     config = load(
         _write_project(
             project,
-            files='  { path = "thinker.md", owners = ["alpha"] },\n'
-                  '  { path = "thinker.md", owners = ["alpha"] },\n'
-                  '  { path = "talker.md" },\n',
+            files='  { path = "architecture.md", owners = ["alpha"] },\n'
+                  '  { path = "architecture.md", owners = ["alpha"] },\n'
+                  '  { path = "interfaces.md" },\n',
         )
     )
     problems = " ".join(validate(config))
@@ -156,7 +156,7 @@ def test_a_selector_with_no_html_target_is_a_config_error(project):
     config = load(
         _write_project(
             project,
-            files='  { path = "thinker.md", owners = ["alpha"] },\n',
+            files='  { path = "architecture.md", owners = ["alpha"] },\n',
         )
     )
     # index is HTML here, so it is fine; drop the index and it cannot ever match.
@@ -204,7 +204,7 @@ def test_the_selector_counts_rows_and_is_authoritative(bp):
 
 
 def test_markdown_falls_back_to_the_regex_and_says_so(bp):
-    pending = blueprints.count_pending(bp, bp.blueprint_path("talker.md"))
+    pending = blueprints.count_pending(bp, bp.blueprint_path("interfaces.md"))
     assert (pending.count, pending.source) == (2, "regex")
     assert not pending.authoritative
     assert "no structural anchor" in pending.detail
@@ -229,7 +229,7 @@ def test_a_valid_selector_matching_nothing_falls_back_to_the_regex(project):
 def test_total_pending_is_flagged_inexact_when_any_count_is_a_fallback(bp):
     statuses = blueprints.status(bp)
     total, exact = blueprints.total_pending(statuses)
-    assert total == 3  # thinker 1 + talker 2, both by regex
+    assert total == 3  # architecture 1 + interfaces 2, both by regex
     assert exact is False
 
 
@@ -239,21 +239,21 @@ def test_total_pending_is_flagged_inexact_when_any_count_is_a_fallback(bp):
 @pytest.mark.parametrize(
     "name",
     [
-        "thinker-2026-12-11.md",
-        "thinker-20261211.md",
-        "thinker-v2.md",
-        "thinker-rev3.md",
-        "thinker.bak",
-        "thinker.md.bak",
-        "thinker.md~",
-        "thinker-old.md",
-        "thinker-2.md",
-        "thinker-copy.md",
+        "architecture-2026-12-11.md",
+        "architecture-20261211.md",
+        "architecture-v2.md",
+        "architecture-rev3.md",
+        "architecture.bak",
+        "architecture.md.bak",
+        "architecture.md~",
+        "architecture-old.md",
+        "architecture-2.md",
+        "architecture-copy.md",
     ],
 )
 def test_a_dated_or_versioned_sibling_is_a_shadow_copy(bp, name):
     (bp.blueprint_dir() / name).write_text("copy", encoding="utf-8")
-    assert name in blueprints.shadow_copies(bp).get("thinker.md", [])
+    assert name in blueprints.shadow_copies(bp).get("architecture.md", [])
 
 
 def test_an_unrelated_file_is_not_accused(bp):
@@ -262,28 +262,28 @@ def test_an_unrelated_file_is_not_accused(bp):
 
 
 def test_a_rendered_sibling_in_another_format_is_not_accused(bp):
-    """`thinker.html` is usually generated from `thinker.md`, not a stale copy."""
-    (bp.blueprint_dir() / "thinker.html").write_text("<p>rendered</p>", encoding="utf-8")
+    """`architecture.html` is usually generated from `architecture.md`, not a stale copy."""
+    (bp.blueprint_dir() / "architecture.html").write_text("<p>rendered</p>", encoding="utf-8")
     assert blueprints.shadow_copies(bp) == {}
 
 
 def test_a_longer_name_that_merely_starts_the_same_is_not_accused(bp):
-    (bp.blueprint_dir() / "thinker-routing-notes.md").write_text("notes", encoding="utf-8")
+    (bp.blueprint_dir() / "architecture-routing-notes.md").write_text("notes", encoding="utf-8")
     assert blueprints.shadow_copies(bp) == {}
 
 
 def test_a_legitimately_versioned_name_can_be_whitelisted(project):
     """False positive guard: a blueprint genuinely called v2-migration."""
     config = load(_write_project(project))
-    (config.blueprint_dir() / "thinker-v2.md").write_text("real", encoding="utf-8")
+    (config.blueprint_dir() / "architecture-v2.md").write_text("real", encoding="utf-8")
     assert blueprints.shadow_copies(config)
 
-    config_path = _write_project(project, extra='ignore = ["thinker-v2.md"]\n')
+    config_path = _write_project(project, extra='ignore = ["architecture-v2.md"]\n')
     assert blueprints.shadow_copies(load(config_path)) == {}
 
 
 def test_a_declared_blueprint_is_never_its_own_shadow(bp):
-    assert "thinker.md" not in blueprints.shadow_copies(bp).get("thinker.md", [])
+    assert "architecture.md" not in blueprints.shadow_copies(bp).get("architecture.md", [])
 
 
 # --- evidence ---------------------------------------------------------------
@@ -291,13 +291,13 @@ def test_a_declared_blueprint_is_never_its_own_shadow(bp):
 
 def test_a_citation_that_resolves_is_not_broken(bp):
     statuses = {item.path: item for item in blueprints.status(bp)}
-    assert statuses["thinker.md"].citations == ("exp/EXP-1/report.md",)
-    assert statuses["thinker.md"].broken_citations == ()
+    assert statuses["architecture.md"].citations == ("exp/EXP-1/report.md",)
+    assert statuses["architecture.md"].broken_citations == ()
 
 
 def test_a_citation_pointing_nowhere_is_broken(bp):
     statuses = {item.path: item for item in blueprints.status(bp)}
-    assert statuses["talker.md"].broken_citations == ("exp/EXP-missing/report.md",)
+    assert statuses["interfaces.md"].broken_citations == ("exp/EXP-missing/report.md",)
 
 
 def test_an_anchor_is_stripped_before_resolving(bp):
@@ -316,11 +316,11 @@ def test_a_citation_outside_every_root_is_not_a_break(bp):
 
 
 def test_touch_records_a_hash_and_the_trigger(bp):
-    record = blueprints.touch(bp, "thinker.md", trigger="release_freeze", by="alpha")
+    record = blueprints.touch(bp, "architecture.md", trigger="release_freeze", by="alpha")
     assert record["last_trigger"] == "release_freeze"
     assert record["hash"]
     state = blueprints.read_state(bp)
-    assert state["thinker.md"]["by"] == "alpha"
+    assert state["architecture.md"]["by"] == "alpha"
 
 
 def test_touch_rejects_an_undeclared_path(bp):
@@ -330,40 +330,40 @@ def test_touch_rejects_an_undeclared_path(bp):
 
 def test_touch_rejects_an_unknown_trigger(bp):
     with pytest.raises(BlueprintError, match="unknown trigger"):
-        blueprints.touch(bp, "thinker.md", trigger="because_i_said_so")
+        blueprints.touch(bp, "architecture.md", trigger="because_i_said_so")
 
 
 def test_a_fresh_blueprint_is_never_touched_not_untriggered(bp):
     statuses = {item.path: item for item in blueprints.status(bp)}
-    assert statuses["thinker.md"].never_touched is True
-    assert statuses["thinker.md"].untriggered is False
+    assert statuses["architecture.md"].never_touched is True
+    assert statuses["architecture.md"].untriggered is False
 
 
 def test_an_edit_after_a_baseline_reads_as_untriggered(bp):
-    blueprints.touch(bp, "thinker.md", trigger="release_freeze")
-    path = bp.blueprint_path("thinker.md")
-    path.write_text(THINKER + "\nchanged with no reason\n", encoding="utf-8")
+    blueprints.touch(bp, "architecture.md", trigger="release_freeze")
+    path = bp.blueprint_path("architecture.md")
+    path.write_text(ARCHITECTURE + "\nchanged with no reason\n", encoding="utf-8")
     statuses = {item.path: item for item in blueprints.status(bp)}
-    assert statuses["thinker.md"].untriggered is True
+    assert statuses["architecture.md"].untriggered is True
 
 
 def test_touching_again_clears_the_untriggered_flag(bp):
-    blueprints.touch(bp, "thinker.md", trigger="release_freeze")
-    path = bp.blueprint_path("thinker.md")
-    path.write_text(THINKER + "\nnow explained\n", encoding="utf-8")
-    blueprints.touch(bp, "thinker.md", trigger="owner_ruling")
+    blueprints.touch(bp, "architecture.md", trigger="release_freeze")
+    path = bp.blueprint_path("architecture.md")
+    path.write_text(ARCHITECTURE + "\nnow explained\n", encoding="utf-8")
+    blueprints.touch(bp, "architecture.md", trigger="owner_ruling")
     statuses = {item.path: item for item in blueprints.status(bp)}
-    assert statuses["thinker.md"].untriggered is False
+    assert statuses["architecture.md"].untriggered is False
 
 
 def test_mark_refresh_flags_a_blueprint_and_touch_clears_it(bp):
-    blueprints.mark_refresh(bp, ["talker.md"], "decision d-1 resolved")
+    blueprints.mark_refresh(bp, ["interfaces.md"], "decision d-1 resolved")
     statuses = {item.path: item for item in blueprints.status(bp)}
-    assert statuses["talker.md"].needs_refresh == ("decision d-1 resolved",)
+    assert statuses["interfaces.md"].needs_refresh == ("decision d-1 resolved",)
 
-    blueprints.touch(bp, "talker.md", trigger="verdict_changes_default")
+    blueprints.touch(bp, "interfaces.md", trigger="verdict_changes_default")
     statuses = {item.path: item for item in blueprints.status(bp)}
-    assert statuses["talker.md"].needs_refresh == ()
+    assert statuses["interfaces.md"].needs_refresh == ()
 
 
 def test_mark_refresh_rejects_an_undeclared_path(bp):
@@ -381,7 +381,7 @@ def test_status_does_not_write_the_state_file(bp):
 def test_the_state_file_survives_being_corrupted(bp):
     from seatkit import store
 
-    blueprints.touch(bp, "thinker.md", trigger="release_freeze")
+    blueprints.touch(bp, "architecture.md", trigger="release_freeze")
     store.blueprints_state_path(bp).write_text("{not json", encoding="utf-8")
     assert blueprints.read_state(bp) == {}
     assert blueprints.status(bp)  # still readable, just without baselines
@@ -391,13 +391,13 @@ def test_the_state_file_survives_being_corrupted(bp):
 
 
 def test_the_index_mentions_are_detected(bp):
-    assert blueprints.index_mentions(bp) == {"thinker.md", "talker.md"}
+    assert blueprints.index_mentions(bp) == {"architecture.md", "interfaces.md"}
 
 
 def test_a_blueprint_absent_from_the_index_is_noticed(bp):
     index = bp.blueprint_path("index.html")
-    index.write_text(INDEX_HTML.replace('<a href="talker.md">talker.md</a>', ""), encoding="utf-8")
-    assert blueprints.index_mentions(bp) == {"thinker.md"}
+    index.write_text(INDEX_HTML.replace('<a href="interfaces.md">interfaces.md</a>', ""), encoding="utf-8")
+    assert blueprints.index_mentions(bp) == {"architecture.md"}
 
 
 # --- the template `init` ships ---------------------------------------------
@@ -494,22 +494,22 @@ def test_a_clean_project_passes_with_only_warnings(bp):
 
 
 def test_a_missing_declared_blueprint_is_an_error(bp):
-    bp.blueprint_path("talker.md").unlink()
+    bp.blueprint_path("interfaces.md").unlink()
     check = _checks(bp)["blueprint:files"]
-    assert check.failed and "talker.md" in check.detail
+    assert check.failed and "interfaces.md" in check.detail
 
 
 def test_a_shadow_copy_is_an_error(bp):
-    (bp.blueprint_dir() / "thinker-v2.md").write_text("copy", encoding="utf-8")
+    (bp.blueprint_dir() / "architecture-v2.md").write_text("copy", encoding="utf-8")
     check = _checks(bp)["blueprint:shadows"]
-    assert check.failed and "thinker-v2.md" in check.detail
+    assert check.failed and "architecture-v2.md" in check.detail
 
 
 def test_an_owner_that_is_not_a_seat_is_an_error(project):
     config = load(
         _write_project(
             project,
-            files='  { path = "thinker.md", owners = ["nobody-here"] },\n',
+            files='  { path = "architecture.md", owners = ["nobody-here"] },\n',
         )
     )
     check = _checks(config)["blueprint:owners"]
@@ -522,15 +522,15 @@ def test_a_broken_citation_is_an_error(bp):
 
 
 def test_an_unmarked_blueprint_is_a_warning_not_a_failure(bp):
-    bp.blueprint_path("talker.md").write_text("no marks at all", encoding="utf-8")
+    bp.blueprint_path("interfaces.md").write_text("no marks at all", encoding="utf-8")
     check = _checks(bp)["blueprint:states"]
     assert check.warned and not check.failed
-    assert "talker.md" in check.detail
+    assert "interfaces.md" in check.detail
 
 
 def test_an_untriggered_edit_is_a_warning(bp):
-    blueprints.touch(bp, "thinker.md", trigger="release_freeze")
-    bp.blueprint_path("thinker.md").write_text(THINKER + "\nchanged\n", encoding="utf-8")
+    blueprints.touch(bp, "architecture.md", trigger="release_freeze")
+    bp.blueprint_path("architecture.md").write_text(ARCHITECTURE + "\nchanged\n", encoding="utf-8")
     check = _checks(bp)["blueprint:stale"]
     assert check.warned and not check.failed
     assert "no trigger recorded" in check.detail
@@ -543,7 +543,7 @@ def test_a_fresh_project_is_not_told_its_blueprints_are_stale(bp):
 
 
 def test_warnings_do_not_change_the_report_verdict(bp):
-    bp.blueprint_path("talker.md").write_text("no marks", encoding="utf-8")
+    bp.blueprint_path("interfaces.md").write_text("no marks", encoding="utf-8")
     report = doctor.run(bp, skip_smoke=True)
     assert report.warnings
     assert report.ok is True
@@ -595,8 +595,8 @@ def test_require_diagram_warns_only_when_asked(bp):
         encoding="utf-8",
     )
     check = _checks(load(path))["blueprint:diagram"]
-    # thinker.md has a mermaid block, talker.md does not.
-    assert check.warned and "talker.md" in check.detail and "thinker.md" not in check.detail
+    # architecture.md has a mermaid block, interfaces.md does not.
+    assert check.warned and "interfaces.md" in check.detail and "architecture.md" not in check.detail
 
 
 def test_require_evidence_flags_a_blueprint_that_cites_nothing(project):
@@ -608,6 +608,6 @@ def test_require_evidence_flags_a_blueprint_that_cites_nothing(project):
         encoding="utf-8",
     )
     config = load(config_path)
-    config.blueprint_path("talker.md").write_text("[pending] no evidence here", encoding="utf-8")
+    config.blueprint_path("interfaces.md").write_text("[pending] no evidence here", encoding="utf-8")
     check = _checks(config)["blueprint:evidence"]
     assert check.failed and "cites nothing" in check.detail

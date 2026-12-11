@@ -57,10 +57,10 @@ _SHADOW_SUFFIX = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
-# A copy can also keep the stem and change only the extension: `thinker.bak`
-# beside `thinker.md`. Only extensions that mean "a copy of something" count. A
-# different *document* extension deliberately does not: `thinker.html` beside
-# `thinker.md` is usually one rendered from the other, and accusing that would
+# A copy can also keep the stem and change only the extension: `architecture.bak`
+# beside `architecture.md`. Only extensions that mean "a copy of something" count. A
+# different *document* extension deliberately does not: `architecture.html` beside
+# `architecture.md` is usually one rendered from the other, and accusing that would
 # make the check cry wolf on every project that generates its pages.
 _BACKUP_SUFFIXES = frozenset(
     {".bak", ".backup", ".old", ".orig", ".copy", ".save", ".swp", ".tmp"}
@@ -69,7 +69,7 @@ _BACKUP_SUFFIXES = frozenset(
 
 def _is_backup_suffix(suffix: str) -> bool:
     lowered = suffix.lower()
-    # `thinker.md~` and `thinker~` are what an editor leaves behind.
+    # `architecture.md~` and `architecture~` are what an editor leaves behind.
     return lowered in _BACKUP_SUFFIXES or lowered.endswith("~")
 
 
@@ -305,10 +305,10 @@ def shadow_copies(config: Config) -> dict[str, list[str]]:
                 continue
             remainder = candidate.stem[len(stem):]
             if _is_backup_suffix(candidate.suffix):
-                # thinker.bak, thinker.md.bak, thinker.md~
+                # architecture.bak, architecture.md.bak, architecture.md~
                 suspects.append(relative)
             elif remainder and _SHADOW_SUFFIX.match(remainder):
-                # thinker-v2.md, thinker-2026-12-11.md, thinker-old.md
+                # architecture-v2.md, architecture-2026-12-11.md, architecture-old.md
                 suspects.append(relative)
         if suspects:
             found[entry] = suspects

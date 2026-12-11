@@ -32,7 +32,7 @@ def cfg(bp_config):
 def test_blueprint_list_names_every_declared_file(cfg, capsys):
     assert main(["--config", cfg, "blueprint", "list"]) == 0
     out = capsys.readouterr().out
-    assert "thinker.md" in out and "talker.md" in out
+    assert "architecture.md" in out and "interfaces.md" in out
     assert "alpha" in out  # the owning seat
     assert "pending" in out
 
@@ -42,7 +42,7 @@ def test_blueprint_list_json_is_machine_readable(cfg, capsys):
 
     assert main(["--config", cfg, "blueprint", "list", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert [item["path"] for item in data["blueprints"]] == ["thinker.md", "talker.md"]
+    assert [item["path"] for item in data["blueprints"]] == ["architecture.md", "interfaces.md"]
     assert data["index"] == "index.html"
     assert data["blueprints"][0]["owners"] == ["alpha"]
 
@@ -54,16 +54,16 @@ def test_blueprint_list_says_when_a_count_is_indicative(cfg, capsys):
 
 def test_blueprint_touch_records_the_trigger_and_logs_it(cfg, bp_config, capsys):
     assert main(
-        ["--config", cfg, "blueprint", "touch", "thinker.md", "--trigger", "release_freeze",
+        ["--config", cfg, "blueprint", "touch", "architecture.md", "--trigger", "release_freeze",
          "--by", "alpha"]
     ) == 0
     assert "release_freeze" in capsys.readouterr().out
-    assert blueprints.read_state(bp_config)["thinker.md"]["last_trigger"] == "release_freeze"
+    assert blueprints.read_state(bp_config)["architecture.md"]["last_trigger"] == "release_freeze"
 
 
 def test_blueprint_touch_rejects_an_unknown_trigger(cfg, capsys):
     assert main(
-        ["--config", cfg, "blueprint", "touch", "thinker.md", "--trigger", "whatever"]
+        ["--config", cfg, "blueprint", "touch", "architecture.md", "--trigger", "whatever"]
     ) == 1
     assert "unknown trigger" in capsys.readouterr().err
 
@@ -87,7 +87,7 @@ def test_blueprint_on_a_project_without_the_section_says_so(project, capsys):
 def test_doctor_prints_warn_and_still_exits_zero(cfg, bp_config, capsys):
     (bp_config.root / "exp" / "EXP-missing").mkdir(parents=True)
     (bp_config.root / "exp" / "EXP-missing" / "report.md").write_text("ok", encoding="utf-8")
-    bp_config.blueprint_path("talker.md").write_text("no state mark", encoding="utf-8")
+    bp_config.blueprint_path("interfaces.md").write_text("no state mark", encoding="utf-8")
 
     assert main(["--config", cfg, "doctor", "--skip-smoke"]) == 0
     out = capsys.readouterr().out
@@ -140,10 +140,10 @@ def test_accept_reminds_about_blueprints_without_prompting(cfg, capsys):
 
 def test_accept_with_blueprint_flags_it_for_refresh(cfg, bp_config, capsys):
     brief_id = _brief_and_report(cfg, capsys)
-    assert main(["--config", cfg, "accept", brief_id, "--blueprint", "thinker.md"]) == 0
+    assert main(["--config", cfg, "accept", brief_id, "--blueprint", "architecture.md"]) == 0
     assert "flagged for update" in capsys.readouterr().out
     statuses = {item.path: item for item in blueprints.status(bp_config)}
-    assert statuses["thinker.md"].needs_refresh
+    assert statuses["architecture.md"].needs_refresh
 
 
 def test_accept_with_no_blueprint_stays_quiet(cfg, capsys):
@@ -159,11 +159,11 @@ def test_decide_resolve_flags_the_named_blueprint(cfg, bp_config, capsys):
     decision_id = decisions.open_items(bp_config)[0]["id"]
     assert main(
         ["--config", cfg, "decide", "resolve", decision_id, "--answer", "b", "--by", "alpha",
-         "--blueprint", "talker.md"]
+         "--blueprint", "interfaces.md"]
     ) == 0
     assert "flagged for update" in capsys.readouterr().out
     statuses = {item.path: item for item in blueprints.status(bp_config)}
-    assert statuses["talker.md"].needs_refresh
+    assert statuses["interfaces.md"].needs_refresh
 
 
 def test_the_coupling_is_silent_on_a_project_without_blueprints(project, capsys):
@@ -174,11 +174,11 @@ def test_the_coupling_is_silent_on_a_project_without_blueprints(project, capsys)
 
 
 def test_a_flagged_blueprint_shows_in_the_seats_digest(cfg, bp_config, capsys):
-    blueprints.mark_refresh(bp_config, ["thinker.md"], "decision d-1 resolved")
+    blueprints.mark_refresh(bp_config, ["architecture.md"], "decision d-1 resolved")
     assert main(["--config", cfg, "digest", "--seat", "alpha"]) == 0
     out = capsys.readouterr().out
     assert "blueprints waiting on a decision" in out
-    assert "thinker.md" in out and "needs refresh" in out
+    assert "architecture.md" in out and "needs refresh" in out
     assert "← yours" in out  # alpha owns it
 
 
