@@ -14,7 +14,7 @@ and makes them the only way to write.
 > **Status: alpha.** All sixteen commands are implemented and tested: config,
 > ledger, registry, decision queue, host adapters, presets, `doctor`, the
 > assignment loop (`brief` → `report` → `accept`), `msg`, `migrate` and
-> `blueprint`. 209 tests cover them. Alpha still means the config schema may
+> `blueprint`. 268 tests cover them. Alpha still means the config schema may
 > change before 1.0.
 
 ## Install
@@ -139,10 +139,17 @@ means replaying them. A *blueprint* is the other shape: one document per area,
 at a fixed path, overwritten in place, which is what a human reads instead.
 seatkit checks the parts a machine can check — the declared files exist with no
 dated or `-v2` copies beside them, each has an owning seat, every causal
-citation resolves to a real path — and records a content hash plus the last
+citation resolves to a real path once the project declares where its evidence
+lives — and records a content hash plus the last
 trigger, so a document edited for none of the three allowed reasons shows up
-in `doctor` instead of being a matter of trust. How a state mark is recognised
-is declared in config, never guessed: counting the words undercounted a real
+in `doctor` instead of being a matter of trust. Blueprints are **off until a project asks for them**: `seatkit init` writes no
+`[blueprints]` section and no discipline, so a project that keeps no
+current-state documents sees no blueprint output and no rules for them. Run
+`seatkit blueprint init` once the main setup is done and it writes the
+section, creates the directory and index, and appends the discipline to your
+charter and instructions; read it first with
+`seatkit preset <name> --file blueprint-instructions.md`. How a state mark is
+recognised is declared in config, never guessed: counting the words undercounted a real
 page by more than half, so with a structural anchor the rows are counted and
 the number is authoritative, and without one every surface that prints it says
 it is indicative. The anchor usually sits on the index page that aggregates
@@ -167,7 +174,7 @@ the coordination with it.
 | `decide` | ✅ | `ask` / `resolve` / `list` the decision queue |
 | `ring` | ✅ | wake a seat, or leave it a pull command |
 | `digest` | ✅ | a seat's inbox, open decisions, blueprints waiting on a call, recent entries (`--ack` to mark read) |
-| `blueprint` | ✅ | `list` / `touch` the current-state documents and what they are waiting on |
+| `blueprint` | ✅ | `init` turns the feature on for a project; `list` / `touch` the current-state documents and what they are waiting on |
 | `preset` | ✅ | show the shipped setup presets |
 | `brief` | ✅ | `new` / `list` / `show` / `cancel`; mandatory report path and checks |
 | `report` | ✅ | seat deliverable, refused if a required field is missing |

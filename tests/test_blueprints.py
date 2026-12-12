@@ -8,7 +8,7 @@ import pytest
 
 from seatkit import blueprints, doctor, load
 from seatkit.blueprints import BlueprintError
-from seatkit.config import validate
+from seatkit.config import validate, validate_blueprints
 
 INDEX_HTML = """<!doctype html><html><body>
 <table id="pending-table">
@@ -472,80 +472,189 @@ def test_a_blueprint_absent_from_the_index_is_noticed(bp):
     assert blueprints.index_mentions(bp) == {"architecture.md"}
 
 
-# --- the template `init` ships ---------------------------------------------
+# --- opting in: what `init` ships, and what `blueprint init` adds ----------
+#
+# The owner's decision: a project configures the main thing first and *then*
+# chooses whether to keep blueprints. So the defaults carry neither the config
+# nor the discipline, and both arrive together when the project asks.
 
 
-def _uncomment_blueprints_block(config_text: str) -> str:
-    """Uncomment the [blueprints] template by one level, as a user would.
-
-    A doubly-commented line (`# # key = …`) stays a comment, which is how the
-    template marks a setting that must not be switched on blindly.
-    """
-    lines = config_text.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("# [blueprints]"))
-    end = next(i for i, line in enumerate(lines[start:], start) if "One table per seat" in line)
-    out = []
-    for line in lines[start:end]:
-        if line == "#":
-            continue
-        body = line[2:] if line.startswith("# ") else line
-        if body.startswith("#"):
-            continue
-        out.append(body)
-    return "\n".join(out)
-
-
-def test_the_shipped_template_is_a_valid_config_when_uncommented(project, tmp_path):
-    """A template that does not parse is worse than no template.
-
-    This caught a real mistake: the template declared a Markdown index *and* a
-    selector, which can never match, so uncommenting it verbatim produced a
-    config error.
-    """
-    from seatkit import initialise
-
-    for preset in ("research", "engineering"):
-        rendered = initialise.render_config(
-            name="demo", store_path=tmp_path / "store", preset=preset
-        )
-        block = _uncomment_blueprints_block(rendered)
-        assert "[blueprints]" in block and "[blueprints.states]" in block
-        assert "selector_pending" not in block  # stays off: the index is Markdown
-
-        config_path = project.path
-        base = config_path.read_text(encoding="utf-8").split("\n[blueprints]")[0]
-        config_path.write_text(base + "\n" + block + "\n", encoding="utf-8")
-        config = load(config_path)
-        assert config.blueprints.declared is True
-        assert config.blueprints.triggers == (
-            "verdict_changes_default",
-            "release_freeze",
-            "owner_ruling",
-        )
-        assert validate(config) == [], validate(config)
-
-
-def test_a_blank_project_declares_no_blueprints(project, tmp_path):
+def test_a_blank_project_declares_no_blueprints_and_no_template(project, tmp_path):
     from seatkit import initialise
 
     rendered = initialise.render_config(
         name="demo", store_path=tmp_path / "store", preset="research"
     )
-    # The whole block is commented out, so a fresh project has nothing to check.
     assert "\n[blueprints]" not in rendered
-    assert "# [blueprints]" in rendered
+    # Not even a commented-out template any more: the enabling step writes it.
+    # The old template was a standing hazard — it had to be kept parseable and
+    # in step with the checks, and once was not.
+    assert "# [blueprints]" not in rendered
+    assert "seatkit blueprint init" in rendered
 
 
-def test_both_presets_teach_the_disciplines(project):
+def test_default_presets_carry_no_blueprint_text(project):
+    """The whole point of opting in: nothing about blueprints until asked."""
     from seatkit import presets
 
-    for preset in ("research", "engineering"):
-        instructions = presets.read(preset, "instructions.md")
+    for preset in presets.AVAILABLE:
+        for filename in ("charter.md", "instructions.md"):
+            text = presets.read(preset, filename)
+            assert "blueprint" not in text.lower(), (preset, filename)
+
+
+def test_the_discipline_is_readable_before_adopting_it(project):
+    """Judging the discipline must not require installing it."""
+    from seatkit import presets
+
+    for preset in presets.AVAILABLE:
+        instructions = presets.read(preset, "blueprint-instructions.md")
         assert "current-state face" in instructions
         assert "blueprint touch" in instructions
         assert "--blueprint" in instructions
-        charter = presets.read(preset, "charter.md")
+        charter = presets.read(preset, "blueprint-charter.md")
         assert "## Blueprints" in charter
+
+
+def test_blueprint_init_writes_a_config_that_passes_our_own_checks(project):
+    """The template must survive the real parser and validator, not a lookalike.
+
+    The earlier commented template failed exactly this: it paired a Markdown
+    index with a selector that could never match it.
+    """
+    from seatkit import blueprints as bp
+
+    config = load(project.path)
+    result = bp.enable(config)
+    assert result.section_written and result.changed
+
+    reloaded = load(project.path)
+    assert reloaded.blueprints.declared is True
+    assert reloaded.blueprints.dir == "docs/blueprints"
+    assert reloaded.blueprints.index == "index.md"
+    assert reloaded.blueprints.files == ()
+    assert reloaded.blueprints.states.selector_pending is None
+    # The three scalars sit above the sub-tables, so they must survive parsing
+    # as keys of [blueprints] itself. Written below they would be swallowed.
+    assert reloaded.blueprints.triggers == (
+        "verdict_changes_default",
+        "release_freeze",
+        "owner_ruling",
+    )
+    assert reloaded.blueprints.require_evidence is False
+    assert reloaded.blueprints.require_diagram is False
+    assert validate(reloaded) == [], validate(reloaded)
+    assert validate_blueprints(reloaded) == [], validate_blueprints(reloaded)
+
+
+def test_blueprint_init_leaves_doctor_green(project):
+    """Enabling a feature must not hand the project a red check for doing so."""
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    config = load(project.path)
+    report = doctor.run(config, skip_smoke=True)
+    assert report.ok, [c.detail for c in report.checks if c.failed]
+    # The directory has to exist, because a declared-but-missing dir is an error.
+    assert config.blueprint_dir().is_dir()
+    assert (config.blueprint_dir() / "index.md").is_file()
+
+
+def test_blueprint_init_appends_the_discipline_once(project):
+    from seatkit import blueprints as bp, presets
+
+    config = load(project.path)
+    result = bp.enable(config)
+    assert sorted(path.name for path in result.appended) == ["charter.md", "instructions.md"]
+    for name in ("charter.md", "instructions.md"):
+        text = (project.path.parent / name).read_text(encoding="utf-8")
+        assert text.count(presets.DISCIPLINE_MARKER) == 1
+        assert "blueprint" in text.lower()
+
+
+def test_running_it_twice_changes_nothing(project):
+    """Idempotent per write, so a half-finished run can still be completed."""
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    before = {
+        path: path.read_bytes()
+        for path in (
+            project.path,
+            project.path.parent / "charter.md",
+            project.path.parent / "instructions.md",
+        )
+    }
+    second = bp.enable(load(project.path))
+    assert second.changed is False
+    assert second.section_written is False
+    assert second.appended == []
+    assert any("already declared" in note for note in second.skipped)
+    for path, content in before.items():
+        assert path.read_bytes() == content, f"{path.name} was rewritten"
+
+
+def test_a_partial_run_can_be_finished(project):
+    """The config exists but the prose does not — the second run must repair it.
+
+    Refusing outright whenever `[blueprints]` is declared would strand this
+    project: it would never be able to get the discipline it is missing.
+    """
+    from seatkit import blueprints as bp
+
+    config = load(project.path)
+    section = bp._render_section("docs/blueprints", "index.md", config.blueprints.triggers)
+    project.path.write_text(
+        project.path.read_text(encoding="utf-8").rstrip("\n") + "\n" + section,
+        encoding="utf-8",
+    )
+    result = bp.enable(load(project.path))
+    assert result.section_written is False
+    assert sorted(path.name for path in result.appended) == ["charter.md", "instructions.md"]
+    assert result.directory_created is True
+    assert result.changed is True
+
+
+def test_an_upgraded_project_does_not_get_the_prose_twice(project):
+    """A project set up by an older seatkit already has the prose, unmarked.
+
+    Detected by the heading it shipped under, not by our marker, which it
+    cannot have.
+    """
+    from seatkit import blueprints as bp, presets
+
+    charter = project.path.parent / "charter.md"
+    charter.write_text(
+        charter.read_text(encoding="utf-8") + "\n" + presets.LEGACY_HEADINGS["charter.md"][0]
+        + "\n\nolder seatkit wrote this\n",
+        encoding="utf-8",
+    )
+    result = bp.enable(load(project.path))
+    assert [path.name for path in result.appended] == ["instructions.md"]
+    assert any("charter.md already carries" in note for note in result.skipped)
+    assert charter.read_text(encoding="utf-8").count("## Blueprints") == 1
+
+
+def test_a_relative_dir_is_required(project):
+    from seatkit import blueprints as bp
+
+    with pytest.raises(BlueprintError, match="relative to the project root"):
+        bp.enable(load(project.path), directory="/etc/blueprints")
+    with pytest.raises(BlueprintError, match="not a path"):
+        bp.enable(load(project.path), index="nested/index.md")
+    # Nothing was written by either refusal.
+    assert load(project.path).blueprints.declared is False
+
+
+def test_a_custom_dir_and_index_are_honoured(project):
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path), directory="docs/state", index="README.md")
+    config = load(project.path)
+    assert config.blueprints.dir == "docs/state"
+    assert config.blueprints.index == "README.md"
+    assert (config.root / "docs" / "state" / "README.md").is_file()
+    assert doctor.run(config, skip_smoke=True).ok
 
 
 # --- doctor -----------------------------------------------------------------
@@ -683,3 +792,157 @@ def test_require_evidence_flags_a_blueprint_that_cites_nothing(project):
     config.blueprint_path("interfaces.md").write_text("[pending] no evidence here", encoding="utf-8")
     check = _checks(config)["blueprint:evidence"]
     assert check.failed and "cites nothing" in check.detail
+
+
+# --- what `blueprint init` refuses, and who it blames ----------------------
+
+
+@pytest.mark.parametrize("value", ['has"quote', "back\\slash", "bell\x07"])
+def test_a_name_that_would_break_the_toml_is_refused_by_name(project, value):
+    """The value lands in a TOML string. Refuse it here, as this input's fault,
+    rather than letting the parse fail downstream and report itself as a bug in
+    seatkit."""
+    from seatkit import blueprints as bp
+
+    with pytest.raises(BlueprintError, match="--dir cannot"):
+        bp.enable(load(project.path), directory=value)
+    with pytest.raises(BlueprintError, match="--index cannot"):
+        bp.enable(load(project.path), index=value)
+    assert load(project.path).blueprints.declared is False
+
+
+def test_a_dir_that_climbs_out_of_the_project_is_refused(project):
+    """`../elsewhere` is relative and still leaves the project."""
+    from seatkit import blueprints as bp
+
+    with pytest.raises(BlueprintError, match="must stay inside the project"):
+        bp.enable(load(project.path), directory="../outside")
+    assert load(project.path).blueprints.declared is False
+    assert not (project.root.parent / "outside").exists()
+
+
+def test_an_empty_name_is_refused(project):
+    from seatkit import blueprints as bp
+
+    with pytest.raises(BlueprintError, match="cannot be empty"):
+        bp.enable(load(project.path), directory="   ")
+
+
+def test_dir_and_index_are_reported_as_ignored_once_declared(project):
+    """Silence here would read as "your new directory was applied"."""
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    again = bp.enable(load(project.path), directory="docs/elsewhere", index="other.md")
+    assert any("were ignored" in note for note in again.notes)
+    assert load(project.path).blueprints.dir == "docs/blueprints"
+    assert not (project.root / "docs" / "elsewhere").exists()
+
+
+def test_an_existing_index_is_never_overwritten(project):
+    from seatkit import blueprints as bp
+
+    (project.root / "docs" / "blueprints").mkdir(parents=True)
+    index = project.root / "docs" / "blueprints" / "index.md"
+    index.write_text("# mine\n", encoding="utf-8")
+    result = bp.enable(load(project.path))
+    assert result.index_created is False
+    assert index.read_text(encoding="utf-8") == "# mine\n"
+    assert any("already exists" in note for note in result.skipped)
+
+
+def test_an_index_that_is_a_directory_is_refused_before_any_write(project):
+    """A directory can never become the page, so it is refused, not noted.
+
+    The earlier behaviour wrote the section and then reported the directory in
+    `skipped`, which left the project declaring an index that is not a page —
+    green in doctor, and silently costing the roll-up its anchor.
+    """
+    from seatkit import blueprints as bp
+
+    (project.root / "docs" / "blueprints" / "index.md").mkdir(parents=True)
+    before = project.path.read_text(encoding="utf-8")
+    charter = (project.path.parent / "charter.md").read_text(encoding="utf-8")
+    with pytest.raises(BlueprintError, match="is a directory"):
+        bp.enable(load(project.path))
+    # Nothing was written: not the section, not the prose.
+    assert project.path.read_text(encoding="utf-8") == before
+    assert (project.path.parent / "charter.md").read_text(encoding="utf-8") == charter
+    assert load(project.path).blueprints.declared is False
+
+
+@pytest.mark.parametrize(
+    "index",
+    [".", "..", "sub"],
+    ids=["the-directory-itself", "above-the-directory", "an-existing-subdirectory"],
+)
+def test_an_index_that_is_not_a_page_inside_the_directory_is_refused(project, index):
+    """`.` and `..` carry no slash, so the name check alone let them through.
+
+    `.` declared the directory as the page; `..` declared something outside it.
+    Both exited 0 and left doctor green.
+    """
+    from seatkit import blueprints as bp
+
+    (project.root / "docs" / "blueprints" / "sub").mkdir(parents=True)
+    before = project.path.read_text(encoding="utf-8")
+    with pytest.raises(BlueprintError, match="must name a page inside|is a directory"):
+        bp.enable(load(project.path), index=index)
+    assert project.path.read_text(encoding="utf-8") == before
+    assert load(project.path).blueprints.declared is False
+
+
+def test_the_stub_index_is_not_mistaken_for_a_pending_item(project):
+    """The stub names the state marks, including `[pending]`, as a legend.
+
+    A legend that counts as a pending item would mean every freshly enabled
+    project starts out owing its owner a decision it never made.
+    """
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    config = load(project.path)
+    # The index is not a declared blueprint, so it is not counted at all.
+    assert bp.roll_up(config, bp.status(config)).count == 0
+
+
+def test_a_declared_directory_index_is_refused_on_a_rerun(project):
+    """A declared layout gets the same preflight as a new one.
+
+    This used to be a quiet note in `skipped`, and with nothing else to write
+    the command then said "nothing to do — already set up" and exited 0 while
+    doctor failed the same layout.
+    """
+    from seatkit import blueprints as bp
+
+    bp.enable(load(project.path))
+    (project.root / "docs" / "blueprints" / "index.md").unlink()
+    (project.root / "docs" / "blueprints" / "index.md").mkdir()
+    with pytest.raises(BlueprintError, match="is a directory"):
+        bp.enable(load(project.path))
+
+
+@pytest.mark.parametrize("index", [".", "..", "../outside.md", "a/../..", "/etc/passwd"])
+def test_validate_rejects_an_index_that_is_not_below_the_directory(project, index):
+    """The same rule, for a config nobody ran `blueprint init` on.
+
+    This is lexical on purpose: it has to hold whether or not the files exist.
+    """
+    config_path = _write_project(project)
+    text = config_path.read_text(encoding="utf-8").replace(
+        'index = "index.html"', f'index = "{index}"'
+    )
+    config_path.write_text(text, encoding="utf-8")
+    problems = validate_blueprints(load(config_path))
+    assert any("must name a page below" in problem for problem in problems), problems
+
+
+def test_validate_still_allows_a_page_in_a_subdirectory(project):
+    """Narrow fix: only an escape is refused, not every path with a slash."""
+    config_path = _write_project(project)
+    text = config_path.read_text(encoding="utf-8").replace(
+        'index = "index.html"', 'index = "sub/index.html"'
+    )
+    config_path.write_text(text, encoding="utf-8")
+    problems = validate_blueprints(load(config_path))
+    assert not any("must name a page below" in problem for problem in problems), problems

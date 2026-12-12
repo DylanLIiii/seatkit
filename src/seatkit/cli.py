@@ -4,6 +4,9 @@ Sixteen top-level commands, deliberately bounded. The count is a design red
 line, not an accident: `blueprint` was added for the current-state face and
 the pending roll-up was folded into `digest` rather than given a command of its
 own, so the surface grew by one.
+
+Enabling blueprints is `blueprint init`, a subcommand rather than a
+seventeenth top-level command, for the same reason.
 """
 
 from __future__ import annotations
@@ -243,6 +246,14 @@ def cmd_digest(args: argparse.Namespace) -> int:
     _out(f"open decisions you own ({len(open_for_seat)}):")
     for item in open_for_seat:
         _out(f"  - {item['id']} expires {item.get('expires_at')}: {item['question']}")
+    if config.blueprints.declared and not config.blueprints.files:
+        # Just opted in: nothing to roll up, so the section stays silent —
+        # unless the index is already broken, which is the one thing worth
+        # telling a seat that has no blueprints yet.
+        index = config.blueprint_index()
+        if index is not None and _index_problem(config, index) is not None:
+            _out()
+            _out(f"blueprints: the one page to read: {_index_line(config, index)}")
     if config.blueprints.declared and config.blueprints.files:
         # A digest is what a scheduler runs for a seat. A malformed
         # [blueprints] must not cost the seat its inbox and its decisions, so
@@ -278,7 +289,7 @@ def cmd_digest(args: argparse.Namespace) -> int:
                 _out(f"  - {item.path}: {item.pending.count} pending{mine}{tail}")
             index = config.blueprint_index()
             if index:
-                _out(f"  the one page to read: {index}")
+                _out(f"  the one page to read: {_index_line(config, index)}")
 
     _out()
     _out(f"last {len(recent)} ledger entries:")
@@ -297,6 +308,29 @@ def cmd_digest(args: argparse.Namespace) -> int:
         _out(f"still unread; the seat acks them with: seatkit digest --seat {seat.id} --ack")
     registry.touch(config, seat.id)
     return 0
+
+
+def _index_problem(config: Config, index: Path) -> str | None:
+    """Why the declared index is not the page it claims to be, or None."""
+    if not index.is_file():
+        return "a directory, not a page" if index.is_dir() else "missing, not a page"
+    if not index.is_relative_to(config.blueprint_dir()):
+        # The config spells a page inside the directory; a link took it out.
+        return f"outside {config.blueprints.dir}, so not the declared page"
+    return None
+
+
+def _index_line(config: Config, index: Path) -> str:
+    """The index path, with a word when it is not actually the page.
+
+    `blueprint init` refuses an index that is not a page inside the blueprint
+    directory, but a config written by hand — or a link — can still declare
+    one. Printing such a path bare offers it as "the one page to read".
+    """
+    problem = _index_problem(config, index)
+    if problem is None:
+        return str(index)
+    return f"{index} — {problem}; run seatkit doctor"
 
 
 def _blueprint_followup(config: Config, args: argparse.Namespace, reason: str) -> None:
@@ -326,11 +360,50 @@ def _blueprint_followup(config: Config, args: argparse.Namespace, reason: str) -
     )
 
 
+def _blueprint_init(config: Config, args: argparse.Namespace) -> int:
+    """Report what enabling changed, and say plainly when it changed nothing."""
+    result = blueprints.enable(
+        config, directory=getattr(args, "directory", None), index=getattr(args, "index", None)
+    )
+    if result.section_written:
+        _out(f"[blueprints] added to {result.config_path}")
+    if result.directory_created:
+        _out(f"created {result.directory}")
+    if result.index_created:
+        _out(f"created the index: {result.index_path}")
+    for path in result.appended:
+        _out(f"blueprint discipline appended to {path}")
+    for note in result.skipped:
+        _out(f"already done: {note}")
+    for note in result.notes:
+        _out(f"note: {note}")
+    for problem in result.incomplete:
+        _out(f"not done: {problem}")
+    _out()
+    if result.incomplete:
+        # Whatever else this run managed, the project is not set up yet, and a
+        # zero exit would tell a script that it is.
+        _out("blueprints are not fully set up; see `not done` above")
+        return 1
+    if not result.changed:
+        _out("nothing to do — blueprints are already set up for this project")
+        return 0
+    _out("Next: declare your documents in [blueprints].files, give each an owning seat,")
+    _out("then `seatkit doctor` holds them to the discipline.")
+    return 0
+
+
 def cmd_blueprint(args: argparse.Namespace) -> int:
     config = _load(args)
+
+    # `init` is the one subcommand that runs *before* the guard below: it is
+    # how a project stops being undeclared.
+    if args.blueprint_command == "init":
+        return _blueprint_init(config, args)
+
     if not config.blueprints.declared:
         _out("this project declares no [blueprints] section, so there is nothing to list")
-        _out(f"add one to {config.path} to start tracking current-state documents")
+        _out("turn them on with: seatkit blueprint init")
         return 2
 
     if args.blueprint_command == "touch":
@@ -394,7 +467,8 @@ def cmd_blueprint(args: argparse.Namespace) -> int:
         )
     )
     if config.blueprints.index:
-        _out(f"the one page to read: {config.blueprint_path(config.blueprints.index)}")
+        index = config.blueprint_path(config.blueprints.index)
+        _out(f"the one page to read: {_index_line(config, index)}")
     return 0
 
 
@@ -826,6 +900,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="the current-state documents: what is pending, and what changed without a reason",
     )
     blueprint_sub = p_blueprint.add_subparsers(dest="blueprint_command", required=True)
+    bp_init = blueprint_sub.add_parser(
+        "init",
+        help="turn blueprints on for this project: config, directory, index and the discipline",
+    )
+    bp_init.add_argument(
+        "--dir",
+        dest="directory",
+        help="where the blueprints live, relative to the project root "
+        "(default: docs/blueprints)",
+    )
+    bp_init.add_argument(
+        "--index",
+        help="file name of the one page a human reads first (default: index.md)",
+    )
     bp_list = blueprint_sub.add_parser("list", help="every declared blueprint and its state")
     bp_list.add_argument("--json", action="store_true")
     bp_touch = blueprint_sub.add_parser(
@@ -935,7 +1023,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_preset = subparsers.add_parser("preset", help="show the shipped setup presets")
     p_preset.add_argument("name", nargs="?", choices=presets.AVAILABLE)
-    p_preset.add_argument("--file", default="instructions.md", choices=presets.FILES)
+    # READABLE, not FILES: the blueprint discipline is not installed by default,
+    # so the only way to judge it before adopting it is to read it here.
+    p_preset.add_argument("--file", default="instructions.md", choices=presets.READABLE)
     p_preset.set_defaults(func=cmd_preset)
 
     p_migrate = subparsers.add_parser(

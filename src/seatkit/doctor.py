@@ -200,6 +200,72 @@ def run(config: Config, *, skip_smoke: bool = False) -> Report:
     return report
 
 
+def _index_check(
+    config: Config, report: Report, statuses: list[blueprints.Status]
+) -> None:
+    """The index: does it exist, is it a page, does it reach every blueprint.
+
+    Missing stays a warning, as it always has been — a project may declare the
+    page before writing it. Pointing the key at a directory is an error instead:
+    a directory can never become the page, and leaving it green costs the
+    pending roll-up its authoritative anchor without saying so.
+    """
+    if not config.blueprints.index:
+        return
+    index = config.blueprint_index()
+    if index is not None and index.exists() and not index.is_file():
+        kind = "a directory" if index.is_dir() else "not a regular file"
+        report.add(
+            "blueprint:index",
+            False,
+            f"[blueprints].index is {kind}, so it cannot be the one page a human reads: {index}",
+            hint=f"point [blueprints].index at a file in {config.blueprints.dir}",
+        )
+        return
+    if index is None or not index.is_file():
+        report.add(
+            "blueprint:index",
+            False,
+            f"[blueprints].index does not exist: {index}",
+            hint="the index is the one page a human reads; create it or drop the key",
+            severity=WARN,
+        )
+        return
+    if not index.is_relative_to(config.blueprint_dir()):
+        # The config spells a page inside the directory, so validation passed;
+        # a link took it somewhere else. Readers and the pending count would
+        # follow that page while the directory holds a different story.
+        report.add(
+            "blueprint:index",
+            False,
+            f"[blueprints].index {config.blueprints.index!r} resolves outside "
+            f"{config.blueprints.dir}: {index}",
+            hint="make the index a page inside the blueprint directory, not a link out of it",
+            severity=WARN,
+        )
+        return
+    if not statuses:
+        report.add(
+            "blueprint:index",
+            True,
+            f"{config.blueprints.index} is there; no blueprints declared yet to link",
+        )
+        return
+    mentioned = blueprints.index_mentions(config)
+    absent = [item.path for item in statuses if item.path not in mentioned]
+    report.add(
+        "blueprint:index",
+        not absent,
+        f"the index links all {len(statuses)} blueprints"
+        if not absent
+        else "not reachable from the index: " + ", ".join(absent),
+        hint="a blueprint nobody can find from the index is not doing its job"
+        if absent
+        else None,
+        severity=WARN,
+    )
+
+
 def _blueprint_checks(config: Config, report: Report) -> None:
     """The evergreen-blueprint checks.
 
@@ -229,6 +295,16 @@ def _blueprint_checks(config: Config, report: Report) -> None:
         return
 
     directory = config.blueprint_dir()
+    if not directory.is_relative_to(config.root.resolve()):
+        # A shared docs location outside the project may be deliberate, so
+        # this reads on and warns. `blueprint init` refuses to write there.
+        report.add(
+            "blueprint:dir",
+            False,
+            f"[blueprints].dir resolves outside the project: {directory}",
+            hint="blueprints are this project's current state; keep them in the project",
+            severity=WARN,
+        )
     if not directory.is_dir():
         report.add(
             "blueprint:files",
@@ -245,6 +321,10 @@ def _blueprint_checks(config: Config, report: Report) -> None:
             True,
             f"none declared; the directory is {config.blueprints.dir}",
         )
+        # A project that has just turned blueprints on declares no files yet, so
+        # returning here skipped the index check in exactly the state where a
+        # bad index is most likely and least visible.
+        _index_check(config, report, statuses)
         return
 
     # --- errors ---
@@ -345,30 +425,7 @@ def _blueprint_checks(config: Config, report: Report) -> None:
             severity=WARN,
         )
 
-    if config.blueprints.index:
-        index = config.blueprint_index()
-        if index is None or not index.is_file():
-            report.add(
-                "blueprint:index",
-                False,
-                f"[blueprints].index does not exist: {index}",
-                hint="the index is the one page a human reads; create it or drop the key",
-                severity=WARN,
-            )
-        else:
-            mentioned = blueprints.index_mentions(config)
-            absent = [item.path for item in statuses if item.path not in mentioned]
-            report.add(
-                "blueprint:index",
-                not absent,
-                f"the index links all {len(statuses)} blueprints"
-                if not absent
-                else "not reachable from the index: " + ", ".join(absent),
-                hint="a blueprint nobody can find from the index is not doing its job"
-                if absent
-                else None,
-                severity=WARN,
-            )
+    _index_check(config, report, statuses)
 
     untriggered = [item.path for item in statuses if item.untriggered]
     needs_refresh = [
