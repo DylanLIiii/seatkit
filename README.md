@@ -139,7 +139,8 @@ means replaying them. A *blueprint* is the other shape: one document per area,
 at a fixed path, overwritten in place, which is what a human reads instead.
 seatkit checks the parts a machine can check — the declared files exist with no
 dated or `-v2` copies beside them, each has an owning seat, every causal
-citation resolves to a real path — and records a content hash plus the last
+citation resolves to a real path once the project declares where its evidence
+lives — and records a content hash plus the last
 trigger, so a document edited for none of the three allowed reasons shows up
 in `doctor` instead of being a matter of trust. Blueprints are **off until a project asks for them**: `seatkit init` writes no
 `[blueprints]` section and no discipline, so a project that keeps no

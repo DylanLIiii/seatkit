@@ -21,8 +21,9 @@ discipline:
    `seatkit blueprint touch <path> --trigger <why>` records that it is current
    again. An edit with no trigger recorded shows up in `doctor` as a warning.
 5. **Carry the causal chain.** Say which test run, incident or PR a claim
-   rests on, as a path. `doctor` checks that the path exists, so a broken
-   chain is an error rather than a footnote nobody rechecks.
+   rests on, as a path. Once `[blueprints.evidence]` says where evidence
+   lives, `doctor` checks that each cited path exists, so a broken chain is an
+   error rather than a footnote nobody rechecks. Until it does, nothing checks.
 6. **Keep the diagram in step with the text.** A diagram that contradicts the
    prose will be believed by the next person, and it is the one that is wrong.
 

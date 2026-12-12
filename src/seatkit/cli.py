@@ -246,6 +246,14 @@ def cmd_digest(args: argparse.Namespace) -> int:
     _out(f"open decisions you own ({len(open_for_seat)}):")
     for item in open_for_seat:
         _out(f"  - {item['id']} expires {item.get('expires_at')}: {item['question']}")
+    if config.blueprints.declared and not config.blueprints.files:
+        # Just opted in: nothing to roll up, so the section stays silent —
+        # unless the index is already broken, which is the one thing worth
+        # telling a seat that has no blueprints yet.
+        index = config.blueprint_index()
+        if index is not None and _index_problem(config, index) is not None:
+            _out()
+            _out(f"blueprints: the one page to read: {_index_line(config, index)}")
     if config.blueprints.declared and config.blueprints.files:
         # A digest is what a scheduler runs for a seat. A malformed
         # [blueprints] must not cost the seat its inbox and its decisions, so
@@ -302,17 +310,27 @@ def cmd_digest(args: argparse.Namespace) -> int:
     return 0
 
 
-def _index_line(config: Config, index: Path) -> str:
-    """The index path, with a word when it is not actually a page.
+def _index_problem(config: Config, index: Path) -> str | None:
+    """Why the declared index is not the page it claims to be, or None."""
+    if not index.is_file():
+        return "a directory, not a page" if index.is_dir() else "missing, not a page"
+    if not index.is_relative_to(config.blueprint_dir()):
+        # The config spells a page inside the directory; a link took it out.
+        return f"outside {config.blueprints.dir}, so not the declared page"
+    return None
 
-    `blueprint init` refuses an index that is not a file, but a config written
-    by hand can still declare one. Printing such a path bare offers a directory
-    as "the one page to read", which is how this slipped through before.
+
+def _index_line(config: Config, index: Path) -> str:
+    """The index path, with a word when it is not actually the page.
+
+    `blueprint init` refuses an index that is not a page inside the blueprint
+    directory, but a config written by hand — or a link — can still declare
+    one. Printing such a path bare offers it as "the one page to read".
     """
-    if index.is_file():
+    problem = _index_problem(config, index)
+    if problem is None:
         return str(index)
-    what = "a directory" if index.is_dir() else "missing"
-    return f"{index} — {what}, not a page; run seatkit doctor"
+    return f"{index} — {problem}; run seatkit doctor"
 
 
 def _blueprint_followup(config: Config, args: argparse.Namespace, reason: str) -> None:
@@ -357,7 +375,16 @@ def _blueprint_init(config: Config, args: argparse.Namespace) -> int:
         _out(f"blueprint discipline appended to {path}")
     for note in result.skipped:
         _out(f"already done: {note}")
+    for note in result.notes:
+        _out(f"note: {note}")
+    for problem in result.incomplete:
+        _out(f"not done: {problem}")
     _out()
+    if result.incomplete:
+        # Whatever else this run managed, the project is not set up yet, and a
+        # zero exit would tell a script that it is.
+        _out("blueprints are not fully set up; see `not done` above")
+        return 1
     if not result.changed:
         _out("nothing to do — blueprints are already set up for this project")
         return 0

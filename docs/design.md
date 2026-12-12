@@ -219,7 +219,16 @@ and the index, and appends the discipline — one step, so the rules and the
 thing they govern arrive together. An earlier revision shipped the section as
 a commented-out template instead; that template had to stay parseable and in
 step with the checks, and it failed both at least once, so generating it from
-code that validates its own output through the real parser replaced it. `render` does not cover
+code that validates its own output through the real parser replaced it.
+A re-run holds a layout that is already declared to the same checks as a new
+one, because a re-run writes to it just the same: nothing is created outside
+the project or written through a link out of the blueprint directory, and a
+file standing where a directory has to go is refused before anything is
+written. The directory and index are written before the config section, so a
+run that fails part-way has declared nothing and a corrected re-run is still
+honoured; each file is replaced by rename, so an interruption leaves the old
+one. A run that could not finish — the charter it should append to is
+missing, say — exits 1 instead of reporting the project as set up. `render` does not cover
 this; its output is a view of the stream. The tool checks the three
 disciplines a machine can check — the declared files exist with no dated or
 versioned copies beside them, each has an owning seat, and every causal

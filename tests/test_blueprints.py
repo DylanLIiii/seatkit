@@ -834,7 +834,7 @@ def test_dir_and_index_are_reported_as_ignored_once_declared(project):
 
     bp.enable(load(project.path))
     again = bp.enable(load(project.path), directory="docs/elsewhere", index="other.md")
-    assert any("were ignored" in note for note in again.skipped)
+    assert any("were ignored" in note for note in again.notes)
     assert load(project.path).blueprints.dir == "docs/blueprints"
     assert not (project.root / "docs" / "elsewhere").exists()
 
@@ -886,7 +886,7 @@ def test_an_index_that_is_not_a_page_inside_the_directory_is_refused(project, in
 
     (project.root / "docs" / "blueprints" / "sub").mkdir(parents=True)
     before = project.path.read_text(encoding="utf-8")
-    with pytest.raises(BlueprintError, match="directly inside|is a directory"):
+    with pytest.raises(BlueprintError, match="must name a page inside|is a directory"):
         bp.enable(load(project.path), index=index)
     assert project.path.read_text(encoding="utf-8") == before
     assert load(project.path).blueprints.declared is False
@@ -906,21 +906,20 @@ def test_the_stub_index_is_not_mistaken_for_a_pending_item(project):
     assert bp.roll_up(config, bp.status(config)).count == 0
 
 
-def test_a_declared_directory_index_still_reports_rather_than_crashes(project):
-    """The write-phase note stays as the net for a config written by hand.
+def test_a_declared_directory_index_is_refused_on_a_rerun(project):
+    """A declared layout gets the same preflight as a new one.
 
-    `enable` refuses a bad --index now, but a project can declare one directly.
-    Re-running the command must then say what it found instead of trying to
-    overwrite a directory.
+    This used to be a quiet note in `skipped`, and with nothing else to write
+    the command then said "nothing to do — already set up" and exited 0 while
+    doctor failed the same layout.
     """
     from seatkit import blueprints as bp
 
     bp.enable(load(project.path))
     (project.root / "docs" / "blueprints" / "index.md").unlink()
     (project.root / "docs" / "blueprints" / "index.md").mkdir()
-    result = bp.enable(load(project.path))
-    assert result.index_created is False
-    assert any("is a directory" in note for note in result.skipped)
+    with pytest.raises(BlueprintError, match="is a directory"):
+        bp.enable(load(project.path))
 
 
 @pytest.mark.parametrize("index", [".", "..", "../outside.md", "a/../..", "/etc/passwd"])

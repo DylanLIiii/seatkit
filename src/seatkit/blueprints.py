@@ -31,6 +31,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+import tempfile
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -517,6 +519,8 @@ def mark_refresh(config: Config, paths: list[str], reason: str) -> list[str]:
 
 _DEFAULT_INDEX = "index.md"
 
+_PLACEHOLDER = re.compile(r"__(DIR|INDEX|TRIGGERS)__")
+
 # Mind the key order: `triggers`, `require_diagram` and `require_evidence` are
 # keys of [blueprints] itself, so they must stay *above* the sub-tables.
 # Written below them TOML would make them keys of the sub-table, and all three
@@ -544,9 +548,9 @@ candidate = "\\\\[candidate\\\\]"
 pending = "\\\\[pending\\\\]"
 # An HTML index can be counted by its rows, which is the only way the pending
 # total is authoritative: matching the words undercounts, because the phrase
-# appears in the heading and the legend but not once per row. Omitted here
-# because the index above is Markdown, where a selector could never match.
-# Point `index` at an .html page first, then add:
+# appears in the heading and the legend but not once per row. A selector only
+# matches HTML, so it is left for the project to add once its index is an
+# .html page with a table of pending rows, for example:
 # selector_pending = "#pending-table tbody tr"
 
 # An evidence chain is not declared by default, because only this project knows
@@ -574,6 +578,32 @@ Nothing yet. Declare blueprints in `[blueprints].files`, mark their claims, and
 State marks this project uses: `[verified]`, `[candidate]`, `[pending]`.
 """
 
+# The same page for an index declared as .html, so it opens as a page in a
+# browser rather than as raw Markdown.
+_STUB_INDEX_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blueprints — what is true now</title>
+</head>
+<body>
+<h1>Blueprints — what is true now</h1>
+<p>The one page to read first. Each blueprint below sits at a fixed path and is
+overwritten in place; this index links them and rolls up what is waiting on a
+decision.</p>
+<table>
+<thead><tr><th>Blueprint</th><th>Owning seat</th><th>What it answers</th></tr></thead>
+<tbody></tbody>
+</table>
+<h2>Waiting on a decision</h2>
+<p>Nothing yet. Declare blueprints in <code>[blueprints].files</code>, mark their
+claims, and <code>seatkit digest</code> collects what is pending here.</p>
+<p>State marks this project uses: <code>[verified]</code>, <code>[candidate]</code>,
+<code>[pending]</code>.</p>
+</body>
+</html>
+"""
+
 
 @dataclass
 class Enabled:
@@ -593,7 +623,13 @@ class Enabled:
     directory_created: bool = False
     index_created: bool = False
     appended: list[Path] = field(default_factory=list)
+    # Already in place, so left alone.
     skipped: list[str] = field(default_factory=list)
+    # Worth saying, changes nothing about the outcome.
+    notes: list[str] = field(default_factory=list)
+    # Could not be done. The run did what it could, but the setup is not
+    # finished, so it must not report success.
+    incomplete: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
@@ -625,11 +661,16 @@ def _check_writable_name(flag: str, value: str) -> None:
 
 
 def _render_section(directory: str, index: str, triggers: tuple[str, ...]) -> str:
-    return (
-        _SECTION_TEMPLATE.replace("__DIR__", directory)
-        .replace("__INDEX__", index)
-        .replace("__TRIGGERS__", ", ".join(f'"{trigger}"' for trigger in triggers))
-    )
+    # One pass. Chained `.replace` calls would run each later substitution over
+    # the text the earlier ones inserted, so a directory named `x__INDEX__y`
+    # would be created on disk under its own name and recorded in the config
+    # under another.
+    values = {
+        "DIR": directory,
+        "INDEX": index,
+        "TRIGGERS": ", ".join(f'"{trigger}"' for trigger in triggers),
+    }
+    return _PLACEHOLDER.sub(lambda match: values[match.group(1)], _SECTION_TEMPLATE)
 
 
 def _carries_discipline(text: str, target: str) -> bool:
@@ -639,6 +680,105 @@ def _carries_discipline(text: str, target: str) -> bool:
     # A project initialised by an older seatkit carries the prose under its
     # original heading, with no marker above it.
     return any(heading in text for heading in presets.LEGACY_HEADINGS.get(target, ()))
+
+
+def _stub_for(index_path: Path) -> str:
+    if index_path.suffix.lower() in HTML_SUFFIXES:
+        return _STUB_INDEX_HTML
+    return _STUB_INDEX
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Replace a file's contents by rename, so an interruption leaves the old file.
+
+    Written in place, a crash or a full disk halfway through the config would
+    leave it unparseable, and the next run — the one meant to finish the job —
+    would fail before it could start. The link is followed first: renaming
+    onto a symlink would replace the link and leave its target unchanged.
+    """
+    target = path.resolve()
+    fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".tmp")
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        if target.exists():
+            # mkstemp creates the file 0600; keep the mode the file already had.
+            os.chmod(temp, stat.S_IMODE(target.stat().st_mode))
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _resolve_layout(
+    config: Config, directory: str, index: str | None, *, dir_label: str, index_label: str
+) -> tuple[Path, Path | None]:
+    """Resolve the blueprint directory and index, refusing what a write must not do.
+
+    Run for a new layout and for one already declared alike. A declared layout
+    was written by hand as often as by this command, and a re-run writes to it
+    just the same, so it gets the same checks: nothing created outside the
+    project, nothing written through a link to somewhere else, and nothing that
+    can only fail halfway because a file sits where a directory has to go.
+    """
+    root = config.root.resolve()
+    target = (config.root / directory).resolve()
+    if not target.is_relative_to(root):
+        raise BlueprintError(
+            f"{dir_label} must stay inside the project at {config.root}: {directory!r} "
+            f"resolves to {target}"
+        )
+    # Every component that already exists must be a directory, or mkdir fails
+    # after something else has been written.
+    for part in (target, *target.parents):
+        if part.exists() and not part.is_dir():
+            raise BlueprintError(
+                f"{dir_label} {directory!r} cannot be created: {part} is a file, not a directory"
+            )
+        if part == root:
+            break
+    if not index:
+        return target, None
+
+    spelled = target / index
+    index_path = spelled.resolve()
+    # `.` and `..` carry no slash, and neither names a page: `.` is the
+    # directory itself, `..` is above it. The index is the authoritative anchor
+    # for the pending count, so one that is not a page inside the directory
+    # silently demotes the roll-up to prose matching.
+    if index_path == target or not index_path.is_relative_to(target):
+        raise BlueprintError(
+            f"{index_label} must name a page inside {directory!r}, but {index!r} "
+            f"resolves to {index_path}"
+        )
+    if spelled.is_symlink() and not spelled.exists():
+        # `exists()` is False for a dangling link, so without this the stub
+        # would be written through it and create the link's target instead.
+        raise BlueprintError(
+            f"{index_label} {index!r} is a link to {index_path}, which does not exist; "
+            f"writing the index there would create a file this project does not hold"
+        )
+    if index_path.exists() and not index_path.is_file():
+        kind = "a directory" if index_path.is_dir() else "not a regular file"
+        raise BlueprintError(
+            f"{index_label} {index!r} is {kind} at {index_path}, so it cannot be the one "
+            f"page a human reads"
+        )
+    for part in index_path.parents:
+        if part == target:
+            break
+        if part.exists() and not part.is_dir():
+            raise BlueprintError(
+                f"{index_label} {index!r} cannot be created: {part} is a file, not a directory"
+            )
+    return target, index_path
+
+
+def _discipline_target(config: Config, target: str) -> Path:
+    # The charter's location is configurable; the instructions' is not.
+    if target == "charter.md":
+        return config.charter
+    return config.path.parent / target
 
 
 def enable(
@@ -671,12 +811,17 @@ def enable(
             # Saying nothing here would let someone believe they had moved the
             # directory. Changing a declared layout is an edit to the config,
             # not a re-run of this command.
-            result.skipped.append(
+            result.notes.append(
                 f"--dir/--index were ignored; the declared layout stands: "
                 f"dir={config.blueprints.dir!r}, index={config.blueprints.index!r}"
             )
-        target_dir: Path | None = config.blueprint_dir()
-        index_name = config.blueprints.index
+        target_dir, index_path = _resolve_layout(
+            config,
+            config.blueprints.dir,
+            config.blueprints.index,
+            dir_label="[blueprints].dir",
+            index_label="[blueprints].index",
+        )
     else:
         directory = directory or Blueprints.dir
         index = index or _DEFAULT_INDEX
@@ -689,32 +834,9 @@ def enable(
                 f"--index must be a file name inside the blueprint directory, not a path: "
                 f"{index!r}"
             )
-        # `../elsewhere` passes the "is it relative" test and still leaves the
-        # project. Resolve it and insist it stays inside.
-        resolved = (config.root / directory).resolve()
-        if not resolved.is_relative_to(config.root.resolve()):
-            raise BlueprintError(
-                f"--dir must stay inside the project at {config.root}: {directory!r} "
-                f"resolves to {resolved}"
-            )
-        # `.` and `..` carry no slash, so the name check above lets them through,
-        # and neither names a page: `.` is the directory itself, `..` is above
-        # it. Accepting them cost nothing loudly and everything quietly — the
-        # index is the authoritative anchor for the pending count, so a declared
-        # index that is not a page silently demotes the roll-up to prose
-        # matching. Resolve the pair and insist on a page directly inside.
-        index_path = (resolved / index).resolve()
-        if index_path.parent != resolved:
-            raise BlueprintError(
-                f"--index must name a page directly inside {directory!r}, but {index!r} "
-                f"resolves to {index_path}"
-            )
-        if index_path.exists() and not index_path.is_file():
-            kind = "a directory" if index_path.is_dir() else "not a regular file"
-            raise BlueprintError(
-                f"--index {index!r} is {kind} at {index_path}, so it cannot be the one "
-                f"page a human reads"
-            )
+        target_dir, index_path = _resolve_layout(
+            config, directory, index, dir_label="--dir", index_label="--index"
+        )
         section = _render_section(directory, index, config.blueprints.triggers)
         candidate = existing.rstrip("\n") + "\n" + section
         try:
@@ -730,54 +852,67 @@ def enable(
                 "the generated [blueprints] section does not pass seatkit's own checks — "
                 "this is a bug in seatkit, not in your project: " + "; ".join(problems)
             )
-        target_dir = config.root / directory
-        index_name = index
 
     pending_appends: list[tuple[Path, str, str]] = []
     for target, fragment_name in presets.BLUEPRINT_FRAGMENTS.items():
-        path = config.path.parent / target
+        path = _discipline_target(config, target)
         if not path.is_file():
-            result.skipped.append(
-                f"{target} is not in {config.path.parent}, so there was nothing to append to"
+            # Not "already done": the discipline is missing and this run could
+            # not install it, so the setup is not finished.
+            result.incomplete.append(
+                f"{path} does not exist, so the blueprint discipline could not be appended "
+                f"to it; restore the file and run `seatkit blueprint init` again"
             )
             continue
         text = path.read_text(encoding="utf-8")
         if _carries_discipline(text, target):
-            result.skipped.append(f"{target} already carries the blueprint discipline")
+            result.skipped.append(f"{path} already carries the blueprint discipline")
             continue
-        pending_appends.append((path, text, presets.read(config.preset, fragment_name)))
+        # Reported by where the text actually lands: a linked charter shared
+        # between projects gets it in the shared file, and the run says so.
+        pending_appends.append((path.resolve(), text, presets.read(config.preset, fragment_name)))
 
     # --- writes ----------------------------------------------------------
-    if section:
-        config.path.write_text(existing.rstrip("\n") + "\n" + section, encoding="utf-8")
-        result.section_written = True
-
-    if target_dir is not None and not target_dir.is_dir():
-        # A declared directory that is not there is a doctor *error*, so
-        # enabling the feature must create it rather than hand the project a
-        # red check for the decision it has just made.
-        target_dir.mkdir(parents=True, exist_ok=True)
-        result.directory_created = True
-
+    # The directory and the index come first and the config section after
+    # them: if one of the first two fails, nothing is declared yet, so a re-run
+    # with a corrected --dir is still honoured instead of being ignored.
     result.directory = target_dir
-    if index_name and target_dir is not None:
-        index_path = target_dir / index_name
-        result.index_path = index_path
-        if index_path.is_dir():
-            # Nothing to write and nothing to overwrite. Say so rather than
-            # leaving a declared index that is not a page.
-            result.skipped.append(
-                f"{index_path} is a directory, so no index page was written there"
-            )
-        elif not index_path.exists():
-            index_path.write_text(_STUB_INDEX, encoding="utf-8")
-            result.index_created = True
-        else:
-            result.skipped.append(f"{index_path} already exists, left as it is")
+    result.index_path = index_path
+    try:
+        if not target_dir.is_dir():
+            # A declared directory that is not there is a doctor *error*, so
+            # enabling the feature must create it rather than hand the project
+            # a red check for the decision it has just made.
+            target_dir.mkdir(parents=True, exist_ok=True)
+            result.directory_created = True
 
-    for path, text, fragment in pending_appends:
-        body = text.rstrip("\n") + "\n\n" + presets.DISCIPLINE_MARKER + "\n" + fragment
-        path.write_text(body, encoding="utf-8")
-        result.appended.append(path)
+        if index_path is not None:
+            if index_path.exists():
+                result.skipped.append(f"{index_path} already exists, left as it is")
+            else:
+                # A declared index may sit in a subdirectory of its own. A new
+                # file has no old contents to protect, so it is created
+                # directly — that also gives it the mode any file created here
+                # gets, where a temp file would leave it readable by its owner
+                # only — and exclusively, so nothing that appeared since the
+                # check above is overwritten.
+                index_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(index_path, "x", encoding="utf-8") as handle:
+                    handle.write(_stub_for(index_path))
+                result.index_created = True
+
+        if section:
+            _replace_text(config.path, existing.rstrip("\n") + "\n" + section)
+            result.section_written = True
+
+        for path, text, fragment in pending_appends:
+            body = text.rstrip("\n") + "\n\n" + presets.DISCIPLINE_MARKER + "\n" + fragment
+            _replace_text(path, body)
+            result.appended.append(path)
+    except OSError as exc:
+        raise BlueprintError(
+            f"could not finish enabling blueprints: {exc}. What was written before this is "
+            f"kept; fix the cause and run `seatkit blueprint init` again to finish"
+        ) from exc
 
     return result

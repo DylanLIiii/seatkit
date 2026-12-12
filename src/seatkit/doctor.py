@@ -231,6 +231,19 @@ def _index_check(
             severity=WARN,
         )
         return
+    if not index.is_relative_to(config.blueprint_dir()):
+        # The config spells a page inside the directory, so validation passed;
+        # a link took it somewhere else. Readers and the pending count would
+        # follow that page while the directory holds a different story.
+        report.add(
+            "blueprint:index",
+            False,
+            f"[blueprints].index {config.blueprints.index!r} resolves outside "
+            f"{config.blueprints.dir}: {index}",
+            hint="make the index a page inside the blueprint directory, not a link out of it",
+            severity=WARN,
+        )
+        return
     if not statuses:
         report.add(
             "blueprint:index",
@@ -282,6 +295,16 @@ def _blueprint_checks(config: Config, report: Report) -> None:
         return
 
     directory = config.blueprint_dir()
+    if not directory.is_relative_to(config.root.resolve()):
+        # A shared docs location outside the project may be deliberate, so
+        # this reads on and warns. `blueprint init` refuses to write there.
+        report.add(
+            "blueprint:dir",
+            False,
+            f"[blueprints].dir resolves outside the project: {directory}",
+            hint="blueprints are this project's current state; keep them in the project",
+            severity=WARN,
+        )
     if not directory.is_dir():
         report.add(
             "blueprint:files",
